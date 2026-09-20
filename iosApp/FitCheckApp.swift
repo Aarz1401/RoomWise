@@ -558,7 +558,8 @@ struct ProductCardView: View {
 
                 Spacer()
 
-                if let url = URL(string: product.url) {
+                if [Retailer.amazon, Retailer.noon, Retailer.temu].contains(where: { $0.accepts(url: product.url) }),
+                   let url = URL(string: product.url) {
                     Link("Store ↗", destination: url)
                         .font(.caption)
                         .foregroundColor(forestGreen)

@@ -83,7 +83,7 @@ final class RetailerService {
             guard let title = item["title"] as? String, !title.isEmpty else { continue }
             let content = (item["content"] as? String) ?? ""
             let combined = title + " " + content
-            guard combined.range(of: "chair|كرسي", options: .regularExpression) != nil else { continue }
+            guard combined.range(of: "chair|كرسي", options: [.regularExpression, .caseInsensitive]) != nil else { continue }
 
             var imageUrl: String? = nil
             if let images = item["images"] as? [Any], let first = images.first {
