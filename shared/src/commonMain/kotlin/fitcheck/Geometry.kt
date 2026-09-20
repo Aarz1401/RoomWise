@@ -109,5 +109,23 @@ fun decodeRoom(text: String): Room {
 }
 // Called by Swift before sharing, so phone exports use the same validation as desktop import.
 class RoomBridge {
-    fun validate(text: String): String = try { roomJson.encodeToString(decodeRoom(text)) } catch (_: Exception) { "" }
+    fun validate(text: String): String = try {
+        if (text.isBlank()) "" else roomJson.encodeToString(decodeRoom(text))
+    } catch (_: Throwable) { "" }
+
+    fun safeDecode(text: String): Room? = try {
+        if (text.isBlank()) null else decodeRoom(text)
+    } catch (_: Throwable) { null }
+
+    fun encodeRoom(room: Room): String = try {
+        roomJson.encodeToString(room)
+    } catch (_: Throwable) { "" }
+
+    fun encodeProducts(products: List<Product>): String = try {
+        roomJson.encodeToString(products)
+    } catch (_: Throwable) { "[]" }
+
+    fun decodeProducts(text: String): List<Product> = try {
+        if (text.isBlank()) emptyList() else roomJson.decodeFromString(text)
+    } catch (_: Throwable) { emptyList() }
 }

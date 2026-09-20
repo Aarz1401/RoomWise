@@ -1,9 +1,72 @@
 import Foundation
 import SwiftUI
-import RoomPlan
 import AVFoundation
 import simd
 import FitCheckShared
+
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+public typealias UIView = NSView
+public typealias UIViewController = NSViewController
+public typealias UIViewRepresentable = NSViewRepresentable
+#endif
+
+#if canImport(RoomPlan)
+import RoomPlan
+#else
+// Stubs for compiling and testing RoomCaptureController on macOS test runner
+public struct CapturedRoomData {}
+
+public final class CapturedRoomSurface: NSObject {
+    public let identifier: UUID = UUID()
+    public let category: String = "surface"
+    public let dimensions: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
+    public let transform: simd_float4x4 = matrix_identity_float4x4
+}
+
+public final class CapturedRoomObject: NSObject {
+    public let identifier: UUID = UUID()
+    public let category: String = "chair"
+    public let dimensions: SIMD3<Float> = SIMD3<Float>(0.6, 0.6, 1.0)
+    public let transform: simd_float4x4 = matrix_identity_float4x4
+}
+
+public final class CapturedRoom: NSObject {
+    public let identifier: UUID = UUID()
+    public let walls: [CapturedRoomSurface] = []
+    public let doors: [CapturedRoomSurface] = []
+    public let windows: [CapturedRoomSurface] = []
+    public let openings: [CapturedRoomSurface] = []
+    public let objects: [CapturedRoomObject] = []
+}
+
+public protocol RoomCaptureViewDelegate: AnyObject {
+    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool
+    func captureView(didPresent processedResult: CapturedRoom, error: Error?)
+}
+
+public final class RoomCaptureSession: NSObject {
+    public static var isSupported: Bool { false }
+    public struct Configuration {}
+    public func run(configuration: Configuration) {}
+    public func stop() {}
+}
+
+public final class RoomCaptureView: UIView {
+    public weak var delegate: RoomCaptureViewDelegate?
+    public let captureSession: RoomCaptureSession = RoomCaptureSession()
+    #if !canImport(UIKit)
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+    }
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+    #endif
+}
+#endif
 
 enum CapturePhase: Equatable {
     case idle
@@ -23,52 +86,104 @@ enum CapturePhase: Equatable {
     }
 }
 
-final class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate {
+/// Dedicated per-session delegate proxy and capture view holder.
+/// Owns an immutable session ID and invalidates all callbacks upon cancellation or supersession.
+final class ScanSession: NSObject, RoomCaptureViewDelegate {
+    let id: UUID
+    private(set) var isCancelled: Bool = false
+    private(set) var isCompleted: Bool = false
+    private weak var controller: RoomCaptureController?
+    let captureView: RoomCaptureView
+
+    init(id: UUID = UUID(), controller: RoomCaptureController) {
+        self.id = id
+        self.controller = controller
+        self.captureView = RoomCaptureView(frame: .zero)
+        super.init()
+        self.captureView.delegate = self
+    }
+
+    required init?(coder: NSCoder) {
+        self.id = UUID()
+        self.captureView = RoomCaptureView(frame: .zero)
+        super.init()
+    }
+
+    func encode(with coder: NSCoder) {
+        // Scan sessions are transient and not encoded.
+    }
+
+    func cancel() {
+        isCancelled = true
+        captureView.delegate = nil
+        captureView.captureSession.stop()
+    }
+
+    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
+        guard !isCancelled, !isCompleted, let controller = controller, controller.activeSessionId == id else {
+            NSLog("[RoomPlan Lifecycle] Session \(id) shouldPresent rejected (cancelled, completed, or superseded)")
+            return false
+        }
+        return controller.session(self, shouldPresent: roomDataForProcessing, error: error)
+    }
+
+    func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
+        guard !isCancelled, !isCompleted, let controller = controller, controller.activeSessionId == id else {
+            NSLog("[RoomPlan Lifecycle] Session \(id) didPresent ignored (cancelled, completed, or superseded)")
+            return
+        }
+        isCompleted = true
+        controller.session(self, didPresent: processedResult, error: error)
+    }
+}
+
+final class RoomCaptureController: NSObject, ObservableObject {
     @Published var phase: CapturePhase = .idle
     @Published var message: String = "LiDAR capture stays on your phone. Share the room file to your Mac."
     @Published var exportURL: URL?
     @Published var isProcessingLongerThanExpected: Bool = false
 
-    private var currentScanId: UUID = UUID()
+    private(set) var activeSession: ScanSession?
+    var activeSessionId: UUID? { activeSession?.id }
     private var processingTimer: Timer?
 
-    lazy var captureView: RoomCaptureView = {
-        let view = RoomCaptureView(frame: .zero)
-        view.delegate = self
-        return view
-    }()
+    var captureView: RoomCaptureView? {
+        activeSession?.captureView
+    }
 
     override init() {
         super.init()
     }
 
-    required init?(coder: NSCoder) {
-        super.init()
-    }
-
-    func encode(with coder: NSCoder) {
-        // Capture sessions are transient.
-    }
-
     func startScan() {
-        guard RoomCaptureSession.isSupported else {
-            phase = .failed(message: "RoomPlan requires a LiDAR-equipped iPhone (Pro model). Simulator is not supported.")
-            return
-        }
-        currentScanId = UUID()
+        // Explicitly cancel and invalidate any previous session
+        activeSession?.cancel()
+        activeSession = nil
         exportURL = nil
         isProcessingLongerThanExpected = false
         processingTimer?.invalidate()
         processingTimer = nil
 
-        AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in
+        guard RoomCaptureSession.isSupported else {
+            phase = .failed(message: "RoomPlan requires a LiDAR-equipped iPhone (Pro model). Simulator is not supported.")
+            return
+        }
+
+        let newSession = ScanSession(controller: self)
+        activeSession = newSession
+        let sessionId = newSession.id
+
+        AVCaptureDevice.requestAccess(for: .video) { [weak self, weak newSession] allowed in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self = self, let session = newSession, !session.isCancelled, self.activeSessionId == sessionId else {
+                    NSLog("[RoomPlan Lifecycle] Ignored delayed camera permission for cancelled/superseded session \(sessionId)")
+                    return
+                }
                 if allowed {
-                    NSLog("[RoomPlan Lifecycle] Starting scan session \(self.currentScanId)")
+                    NSLog("[RoomPlan Lifecycle] Starting scan session \(sessionId)")
                     self.phase = .scanning
                     self.message = "Move slowly and scan all walls, openings, and furniture."
-                    self.captureView.captureSession.run(configuration: RoomCaptureSession.Configuration())
+                    session.captureView.captureSession.run(configuration: RoomCaptureSession.Configuration())
                 } else {
                     self.phase = .failed(message: "Camera permission is required. Enable in Settings → RoomWise → Camera.")
                 }
@@ -77,63 +192,77 @@ final class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDe
     }
 
     func finishScan() {
-        guard case .scanning = phase else { return }
-        NSLog("[RoomPlan Lifecycle] Finishing scan session \(currentScanId); awaiting post-processing")
+        guard case .scanning = phase, let session = activeSession, !session.isCancelled else { return }
+        NSLog("[RoomPlan Lifecycle] Finishing scan session \(session.id); awaiting post-processing")
         phase = .processing(startedAt: Date())
         message = "Processing room geometry…"
         isProcessingLongerThanExpected = false
 
         // Start a 15-second recovery timer to inform the user if processing takes long
         processingTimer?.invalidate()
-        processingTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: false) { [weak self] _ in
+        processingTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: false) { [weak self, weak session] _ in
             DispatchQueue.main.async {
-                guard let self, case .processing = self.phase else { return }
-                NSLog("[RoomPlan Lifecycle] Processing session \(self.currentScanId) taking longer than 15s; offering recovery")
+                guard let self = self, let session = session, !session.isCancelled, self.activeSessionId == session.id, case .processing = self.phase else { return }
+                NSLog("[RoomPlan Lifecycle] Processing session \(session.id) taking longer than 15s; offering recovery")
                 self.isProcessingLongerThanExpected = true
             }
         }
 
-        captureView.captureSession.stop()
+        session.captureView.captureSession.stop()
     }
 
     func cancelScan() {
-        NSLog("[RoomPlan Lifecycle] Cancelling scan session \(currentScanId)")
+        NSLog("[RoomPlan Lifecycle] Cancelling scan session \(activeSessionId?.uuidString ?? "none")")
         processingTimer?.invalidate()
         processingTimer = nil
-        captureView.captureSession.stop()
+        activeSession?.cancel()
+        activeSession = nil
         phase = .idle
         message = "Scan cancelled. Existing room preserved."
         isProcessingLongerThanExpected = false
     }
 
     func discardReview() {
-        NSLog("[RoomPlan Lifecycle] Discarded candidate scan \(currentScanId); preserving previous room")
+        NSLog("[RoomPlan Lifecycle] Discarded candidate scan \(activeSessionId?.uuidString ?? "none"); preserving previous room")
+        activeSession?.cancel()
+        activeSession = nil
         phase = .idle
         message = "Scan discarded. Previous room preserved."
+        isProcessingLongerThanExpected = false
     }
 
-    // MARK: - RoomCaptureViewDelegate
+    func setActiveSessionForTesting(_ session: ScanSession?) {
+        self.activeSession = session
+    }
 
-    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
-        let scanId = currentScanId
+    // MARK: - Delegate Callbacks from ScanSession
+
+    func session(_ session: ScanSession, shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
+        guard !session.isCancelled, activeSessionId == session.id else {
+            NSLog("[RoomPlan Lifecycle] Session \(session.id) shouldPresent ignored: session inactive")
+            return false
+        }
         if let error = error {
-            NSLog("[RoomPlan Lifecycle] Scan \(scanId) shouldPresent error: \(error.localizedDescription)")
+            NSLog("[RoomPlan Lifecycle] Session \(session.id) shouldPresent error: \(error.localizedDescription)")
             DispatchQueue.main.async {
-                guard self.currentScanId == scanId else { return }
+                guard !session.isCancelled, self.activeSessionId == session.id else { return }
                 self.processingTimer?.invalidate()
                 self.phase = .failed(message: "Scan processing failed: \(error.localizedDescription)")
             }
             return false
         }
-        NSLog("[RoomPlan Lifecycle] Scan \(scanId) presenting post-processing view")
+        NSLog("[RoomPlan Lifecycle] Session \(session.id) presenting post-processing view")
         return true
     }
 
-    func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
-        let scanId = currentScanId
+    func session(_ session: ScanSession, didPresent processedResult: CapturedRoom, error: Error?) {
+        guard !session.isCancelled, activeSessionId == session.id else {
+            NSLog("[RoomPlan Lifecycle] Session \(session.id) didPresent ignored: session inactive")
+            return
+        }
         DispatchQueue.main.async {
-            guard self.currentScanId == scanId else {
-                NSLog("[RoomPlan Lifecycle] Ignored late callback for superseded scan \(scanId)")
+            guard !session.isCancelled, self.activeSessionId == session.id else {
+                NSLog("[RoomPlan Lifecycle] Ignored late callback for superseded session \(session.id)")
                 return
             }
             self.processingTimer?.invalidate()
@@ -141,10 +270,10 @@ final class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDe
             self.isProcessingLongerThanExpected = false
 
             if let error = error {
-                NSLog("[RoomPlan Lifecycle] Scan \(scanId) didPresent error: \(error.localizedDescription)")
+                NSLog("[RoomPlan Lifecycle] Session \(session.id) didPresent error: \(error.localizedDescription)")
                 self.phase = .failed(message: "Scan post-processing failed: \(error.localizedDescription)")
             } else {
-                NSLog("[RoomPlan Lifecycle] Scan \(scanId) completed successfully: \(processedResult.walls.count) walls, \(processedResult.objects.count) objects")
+                NSLog("[RoomPlan Lifecycle] Session \(session.id) completed: \(processedResult.walls.count) walls, \(processedResult.objects.count) objects")
                 self.phase = .reviewing(room: processedResult)
                 self.message = "Scan ready. Review room geometry and tap 'Accept scan'."
             }
@@ -155,9 +284,14 @@ final class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDe
         exportURL = nil
         do {
             let raw = try RoomExporter.data(room)
-            let validated = RoomBridge().validate(text: String(decoding: raw, as: UTF8.self))
+            let jsonString = String(decoding: raw, as: UTF8.self)
+            guard let _ = RoomPersistence.safeDecodeRoom(json: jsonString) else {
+                message = "Room geometry failed validation. Previous room preserved."
+                return
+            }
+            let validated = RoomBridge().validate(text: jsonString)
             guard !validated.isEmpty, let data = validated.data(using: .utf8) else {
-                message = "Room geometry failed validation. Please scan again."
+                message = "Room geometry failed validation. Previous room preserved."
                 return
             }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("RoomWise-room.json")
@@ -169,15 +303,36 @@ final class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDe
     }
 }
 
+#if canImport(UIKit)
 struct CaptureViewRepresentable: UIViewRepresentable {
     let controller: RoomCaptureController
 
-    func makeUIView(context: Context) -> RoomCaptureView {
-        return controller.captureView
+    func makeUIView(context: Context) -> UIView {
+        if let view = controller.captureView {
+            return view
+        }
+        let placeholder = UIView(frame: .zero)
+        placeholder.backgroundColor = .black
+        return placeholder
     }
 
-    func updateUIView(_ uiView: RoomCaptureView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
+#else
+struct CaptureViewRepresentable: NSViewRepresentable {
+    let controller: RoomCaptureController
+
+    func makeNSView(context: Context) -> NSView {
+        if let view = controller.captureView {
+            return view
+        }
+        let placeholder = NSView(frame: .zero)
+        return placeholder
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+#endif
 
 enum RoomExporter {
     static func element(_ id: UUID, _ kind: String, _ d: SIMD3<Float>, _ t: simd_float4x4) -> [String: Any] {

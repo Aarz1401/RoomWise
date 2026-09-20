@@ -28,17 +28,17 @@ final class RetailerService {
         self.transport = transport
     }
 
-    func searchAndExtract(
+    func search(
         store: Retailer,
         request: Preferences,
         tavilyKey: String
-    ) async throws -> [Product] {
+    ) async throws -> [Listing] {
         guard !Task.isCancelled else { throw CancellationError() }
-        guard !tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let trimmedKey = tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
             throw NSError(domain: "RoomWise", code: 401, userInfo: [NSLocalizedDescriptionKey: "Tavily API key required for live retailer search."])
         }
 
-        // 1. Tavily Search
         let queryParts = [
             request.colour,
             request.category,
@@ -63,7 +63,7 @@ final class RetailerService {
         var searchReq = URLRequest(url: URL(string: "https://api.tavily.com/search")!)
         searchReq.httpMethod = "POST"
         searchReq.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        searchReq.addValue("Bearer \(tavilyKey)", forHTTPHeaderField: "Authorization")
+        searchReq.addValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         searchReq.httpBody = try JSONSerialization.data(withJSONObject: searchBody)
         searchReq.timeoutInterval = 25.0
 
@@ -92,7 +92,7 @@ final class RetailerService {
             }
 
             let listing = Listing(
-                id: "\(store.name)-\(url.hashValue)",
+                id: "\(store.name)-\(abs(url.hashValue))",
                 retailer: store,
                 title: String(title.prefix(300)),
                 url: url,
@@ -105,49 +105,75 @@ final class RetailerService {
             if candidateListings.count >= 2 { break }
         }
 
-        guard !candidateListings.isEmpty else { return [] }
-        guard !Task.isCancelled else { throw CancellationError() }
+        return candidateListings
+    }
 
-        // 2. Tavily Extract
-        var extractedProducts: [Product] = []
-        for listing in candidateListings {
+    func extract(
+        listing: Listing,
+        request: Preferences,
+        tavilyKey: String
+    ) async throws -> Product? {
+        guard !Task.isCancelled else { throw CancellationError() }
+        let trimmedKey = tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw NSError(domain: "RoomWise", code: 401, userInfo: [NSLocalizedDescriptionKey: "Tavily API key required for live retailer search."])
+        }
+
+        let extractBody: [String: Any] = [
+            "urls": [listing.url],
+            "extract_depth": "basic",
+            "format": "text"
+        ]
+        var extractReq = URLRequest(url: URL(string: "https://api.tavily.com/extract")!)
+        extractReq.httpMethod = "POST"
+        extractReq.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        extractReq.addValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        extractReq.httpBody = try JSONSerialization.data(withJSONObject: extractBody)
+        extractReq.timeoutInterval = 25.0
+
+        let (extData, extResp) = try await transport.send(request: extractReq)
+        guard (200...299).contains(extResp.statusCode) else {
+            throw NSError(domain: "RoomWise", code: extResp.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tavily extract HTTP \(extResp.statusCode)"])
+        }
+
+        guard let extJson = try JSONSerialization.jsonObject(with: extData) as? [String: Any],
+              let extResults = extJson["results"] as? [[String: Any]],
+              let rawText = extResults.first?["raw_content"] as? String,
+              !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+
+        let retrievedAt = ISO8601DateFormatter().string(from: Date())
+        return ProductExtractionKt.extractProduct(
+            listing: listing,
+            text: rawText,
+            request: request,
+            retrievedAt: retrievedAt
+        )
+    }
+
+    func searchAndExtract(
+        store: Retailer,
+        request: Preferences,
+        tavilyKey: String
+    ) async throws -> [Product] {
+        guard !Task.isCancelled else { throw CancellationError() }
+        let listings = try await search(store: store, request: request, tavilyKey: tavilyKey)
+        guard !listings.isEmpty else { return [] }
+
+        var products: [Product] = []
+        for listing in listings {
             guard !Task.isCancelled else { throw CancellationError() }
             do {
-                let extractBody: [String: Any] = [
-                    "urls": [listing.url],
-                    "extract_depth": "basic",
-                    "format": "text"
-                ]
-                var extractReq = URLRequest(url: URL(string: "https://api.tavily.com/extract")!)
-                extractReq.httpMethod = "POST"
-                extractReq.addValue("application/json", forHTTPHeaderField: "Content-Type")
-                extractReq.addValue("Bearer \(tavilyKey)", forHTTPHeaderField: "Authorization")
-                extractReq.httpBody = try JSONSerialization.data(withJSONObject: extractBody)
-                extractReq.timeoutInterval = 25.0
-
-                let (extData, extResp) = try await transport.send(request: extractReq)
-                guard (200...299).contains(extResp.statusCode) else { continue }
-                guard let extJson = try JSONSerialization.jsonObject(with: extData) as? [String: Any],
-                      let extResults = extJson["results"] as? [[String: Any]],
-                      let rawText = extResults.first?["raw_content"] as? String,
-                      !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    continue
+                if let product = try await extract(listing: listing, request: request, tavilyKey: tavilyKey) {
+                    products.append(product)
                 }
-
-                let retrievedAt = ISO8601DateFormatter().string(from: Date())
-                let product = ProductExtractionKt.extractProduct(
-                    listing: listing,
-                    text: rawText,
-                    request: request,
-                    retrievedAt: retrievedAt
-                )
-                extractedProducts.append(product)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                // Keep partial results if one extraction fails
                 NSLog("[RetailerService] Failed to extract listing \(listing.url): \(error.localizedDescription)")
             }
         }
-
-        return extractedProducts
+        return products
     }
 }

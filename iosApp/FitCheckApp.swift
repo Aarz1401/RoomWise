@@ -25,21 +25,18 @@ struct ContentView: View {
     @StateObject private var capture = RoomCaptureController()
     @StateObject private var credentials = SessionCredentials()
 
-    @State private var activeRoom: Room = RoomPersistence.loadSavedRoom() ?? DemoKt.demoRoom()
-    @State private var queryText: String = RoomPersistence.loadLastQuery()
+    @State private var activeRoom: Room
+    @State private var queryText: String
     @State private var sampleMode: Bool = true
     @State private var isSearching: Bool = false
     @State private var searchTask: Task<Void, Never>? = nil
+    @State private var activeRequestId: UUID = UUID()
 
     @State private var searchLogs: [String] = []
-    @State private var retailerStatuses: [String: String] = [
-        "Amazon UAE": "Sample fixture",
-        "Noon UAE": "Sample fixture",
-        "Temu": "Sample fixture"
-    ]
-    @State private var products: [Product] = DemoKt.demoProducts()
-    @State private var selectedProduct: Product? = DemoKt.demoProducts().first
-    @State private var chairPose: Pose = Pose(x: 2.0, z: 2.0, yaw: 0.0)
+    @State private var retailerStatuses: [String: String]
+    @State private var products: [Product]
+    @State private var selectedProduct: Product?
+    @State private var chairPose: Pose
 
     // Sheets & Dialogs
     @State private var showConnections: Bool = false
@@ -51,6 +48,22 @@ struct ContentView: View {
     @State private var detailsProduct: Product? = nil
     @State private var statusBanner: String = "Sample room loaded · 3 sample chairs"
     @State private var showSearchDetails: Bool = false
+
+    init() {
+        let saved = RoomPersistence.loadSession()
+        let initialRoom = saved?.room ?? DemoKt.demoRoom()
+        _activeRoom = State(initialValue: initialRoom)
+        _queryText = State(initialValue: saved?.query ?? RoomPersistence.loadLastQuery())
+        let initialProducts = (saved?.products.isEmpty == false) ? saved!.products : DemoKt.demoProducts()
+        _products = State(initialValue: initialProducts)
+        _selectedProduct = State(initialValue: initialProducts.first(where: { $0.id == saved?.selectedProductId }) ?? initialProducts.first)
+        _chairPose = State(initialValue: saved?.chairPose ?? Pose(x: 2.0, z: 2.0, yaw: 0.0))
+        _retailerStatuses = State(initialValue: saved?.retailerStatuses ?? [
+            "Amazon UAE": "Sample fixture",
+            "Noon UAE": "Sample fixture",
+            "Temu": "Sample fixture"
+        ])
+    }
 
     var body: some View {
         NavigationStack {
@@ -83,6 +96,7 @@ struct ContentView: View {
                             }
                             Button(action: {
                                 activeRoom = DemoKt.demoRoom()
+                                persistCurrentSession()
                                 statusBanner = "Sample room loaded"
                             }) {
                                 Label("Load sample room", systemImage: "cube.transparent")
@@ -116,7 +130,10 @@ struct ContentView: View {
                         room: activeRoom,
                         selectedProduct: selectedProduct,
                         pose: $chairPose,
-                        onPoseChange: { chairPose = $0 }
+                        onPoseChange: {
+                            chairPose = $0
+                            persistCurrentSession()
+                        }
                     )
                     .padding(.horizontal)
 
@@ -202,6 +219,7 @@ struct ContentView: View {
                                     isLowestPrice: isLowestPrice(product: product),
                                     onPreview: {
                                         selectedProduct = product
+                                        persistCurrentSession()
                                     },
                                     onEditDimensions: {
                                         editingProductForDims = product
@@ -239,7 +257,7 @@ struct ContentView: View {
                     controller: capture,
                     onAccept: { newRoom in
                         activeRoom = newRoom
-                        RoomPersistence.saveRoom(json: GeometryKt.roomJson.encodeToString(serializer: Room.companion.serializer(), value: newRoom))
+                        persistCurrentSession()
                         statusBanner = "Scanned room accepted and saved"
                         showScanSheet = false
                     },
@@ -263,6 +281,7 @@ struct ContentView: View {
                         if selectedProduct?.id == updated.id {
                             selectedProduct = updated
                         }
+                        persistCurrentSession()
                     }
                 }
             }
@@ -272,16 +291,13 @@ struct ContentView: View {
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json]) { result in
                 switch result {
                 case .success(let url):
-                    if let text = try? String(contentsOf: url), !text.isEmpty {
-                        let validated = RoomBridge().validate(text: text)
-                        if !validated.isEmpty {
-                            let room = GeometryKt.decodeRoom(text: validated)
-                            activeRoom = room
-                            RoomPersistence.saveRoom(json: validated)
-                            statusBanner = "Imported room: \(room.name)"
-                        } else {
-                            statusBanner = "Imported room failed validation."
-                        }
+                    if let text = try? String(contentsOf: url),
+                       let room = RoomPersistence.safeDecodeRoom(json: text) {
+                        activeRoom = room
+                        persistCurrentSession()
+                        statusBanner = "Imported room: \(room.name)"
+                    } else {
+                        statusBanner = "Import failed: file is not a valid RoomWise room. Previous room preserved."
                     }
                 case .failure(let err):
                     statusBanner = "Import error: \(err.localizedDescription)"
@@ -290,9 +306,25 @@ struct ContentView: View {
         }
     }
 
+    private func persistCurrentSession() {
+        RoomPersistence.saveSession(
+            room: activeRoom,
+            query: queryText,
+            products: products,
+            selectedProductId: selectedProduct?.id,
+            chairPose: chairPose,
+            retailerStatuses: retailerStatuses
+        )
+    }
+
     // MARK: - Search Orchestration
 
     private func performSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+
+        let requestId = UUID()
+        activeRequestId = requestId
         RoomPersistence.saveLastQuery(queryText)
         isSearching = true
         searchLogs.removeAll()
@@ -310,6 +342,7 @@ struct ContentView: View {
             }
             statusBanner = "Sample products loaded (offline demo)"
             isSearching = false
+            persistCurrentSession()
             return
         }
 
@@ -321,57 +354,72 @@ struct ContentView: View {
             return
         }
 
+        // Clear products for fresh live query so old products are not mistaken for new query results
+        products = []
+        selectedProduct = nil
+        for store in ["Amazon UAE", "Noon UAE", "Temu"] {
+            retailerStatuses[store] = "Searching…"
+        }
+        statusBanner = "Searching retailers for \"\(queryText)\"…"
+
         searchTask = Task {
             do {
                 let agent = ShoppingAgent()
                 _ = try await agent.run(
+                    requestId: requestId,
                     prompt: queryText,
                     room: activeRoom,
                     credentials: credentials,
-                    onStatus: { msg in
+                    onStatus: { id, msg in
                         DispatchQueue.main.async {
-                            searchLogs.append(msg)
-                            statusBanner = msg
+                            guard id == self.activeRequestId else { return }
+                            self.searchLogs.append(msg)
+                            self.statusBanner = msg
                         }
                     },
-                    onStoreUpdate: { store, prods, status in
+                    onStoreUpdate: { id, store, prods, status in
                         DispatchQueue.main.async {
-                            retailerStatuses[store] = status
+                            guard id == self.activeRequestId else { return }
+                            self.retailerStatuses[store] = status
                             if !prods.isEmpty {
-                                // Merge products
-                                var current = products.filter { $0.retailer != store }
+                                var current = self.products.filter { $0.retailer != store }
                                 current.append(contentsOf: prods)
-                                products = current
-                                if selectedProduct == nil || selectedProduct?.retailer == store {
-                                    selectedProduct = prods.first
+                                self.products = current
+                                if self.selectedProduct == nil || self.selectedProduct?.retailer == store {
+                                    self.selectedProduct = prods.first
                                 }
                             }
                         }
                     },
-                    onPreview: { id, pose in
+                    onPreview: { id, prodId, pose in
                         DispatchQueue.main.async {
-                            if let found = products.first(where: { $0.id == id }) {
-                                selectedProduct = found
-                                chairPose = pose
+                            guard id == self.activeRequestId else { return }
+                            if let found = self.products.first(where: { $0.id == prodId }) {
+                                self.selectedProduct = found
+                                self.chairPose = pose
                             }
                         }
                     }
                 )
                 DispatchQueue.main.async {
-                    statusBanner = "Search completed"
-                    isSearching = false
+                    guard requestId == self.activeRequestId else { return }
+                    self.statusBanner = self.products.isEmpty ? "0 verified products found for \"\(self.queryText)\"" : "\(self.products.count) products retrieved"
+                    self.isSearching = false
+                    self.persistCurrentSession()
                 }
             } catch is CancellationError {
                 DispatchQueue.main.async {
-                    statusBanner = "Search cancelled; existing results preserved."
-                    searchLogs.append("Search was cancelled.")
-                    isSearching = false
+                    guard requestId == self.activeRequestId else { return }
+                    self.statusBanner = "Search cancelled; previous state preserved."
+                    self.searchLogs.append("Search was cancelled.")
+                    self.isSearching = false
                 }
             } catch {
                 DispatchQueue.main.async {
-                    statusBanner = "Search error: \(error.localizedDescription)"
-                    searchLogs.append("Error: \(error.localizedDescription)")
-                    isSearching = false
+                    guard requestId == self.activeRequestId else { return }
+                    self.statusBanner = "Search error: \(error.localizedDescription)"
+                    self.searchLogs.append("Error: \(error.localizedDescription)")
+                    self.isSearching = false
                 }
             }
         }
@@ -380,6 +428,9 @@ struct ContentView: View {
     private func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+        activeRequestId = UUID() // Immediately invalidate any in-flight callbacks
+        isSearching = false
+        statusBanner = "Search cancelled"
     }
 
     private func isLowestPrice(product: Product) -> Bool {
@@ -599,11 +650,12 @@ struct ScanSheetView: View {
 
                         if controller.isProcessingLongerThanExpected {
                             VStack(spacing: 8) {
-                                Text("Processing is taking longer than expected.")
+                                Text("Processing is taking longer than 15 seconds.")
                                     .font(.caption)
                                     .foregroundColor(openingsAmber)
-                                Button("Cancel and retry") {
+                                Button("Cancel and keep previous room") {
                                     controller.cancelScan()
+                                    onDismiss()
                                 }
                                 .buttonStyle(.bordered)
                                 .tint(openingsAmber)
@@ -629,11 +681,16 @@ struct ScanSheetView: View {
 
                         VStack(spacing: 10) {
                             Button("Accept scan") {
-                                if let raw = try? RoomExporter.data(room),
-                                   let validated = RoomBridge().validate(text: String(decoding: raw, as: UTF8.self)).data(using: .utf8),
-                                   let jsonStr = String(data: validated, encoding: .utf8) {
-                                    let decoded = GeometryKt.decodeRoom(text: jsonStr)
+                                do {
+                                    let raw = try RoomExporter.data(room)
+                                    let jsonStr = String(decoding: raw, as: UTF8.self)
+                                    guard let decoded = RoomPersistence.safeDecodeRoom(json: jsonStr) else {
+                                        controller.message = "Scan geometry failed validation. Previous room preserved."
+                                        return
+                                    }
                                     onAccept(decoded)
+                                } catch {
+                                    controller.message = "Failed to process scan data: \(error.localizedDescription)"
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -686,9 +743,18 @@ struct ScanSheetView: View {
                     Button("Close") {
                         if case .scanning = controller.phase {
                             controller.cancelScan()
+                        } else if case .processing = controller.phase {
+                            controller.cancelScan()
                         }
                         onDismiss()
                     }
+                }
+            }
+            .onDisappear {
+                if case .scanning = controller.phase {
+                    controller.cancelScan()
+                } else if case .processing = controller.phase {
+                    controller.cancelScan()
                 }
             }
         }
@@ -705,12 +771,14 @@ struct ConnectionsSheetView: View {
         NavigationStack {
             Form {
                 Section(header: Text("Runtime Connections"), footer: Text("Keys are kept in memory for this session only and are never written to disk, exported rooms, or logs.")) {
-                    Picker("LLM Provider", selection: $credentials.provider) {
-                        Text("OpenAI").tag("openai")
-                        Text("Anthropic").tag("anthropic")
+                    HStack {
+                        Text("LLM Provider")
+                        Spacer()
+                        Text("OpenAI")
+                            .foregroundColor(.secondary)
                     }
                     TextField("Model ID (e.g. gpt-4o)", text: $credentials.model)
-                    SecureField("Application LLM Key", text: $credentials.apiKey)
+                    SecureField("OpenAI API Key", text: $credentials.apiKey)
                     SecureField("Tavily Search Key", text: $credentials.tavilyKey)
                 }
 
