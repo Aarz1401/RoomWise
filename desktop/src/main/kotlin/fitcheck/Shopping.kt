@@ -8,16 +8,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.*
 
 class RuntimeConfig {
-    var provider by mutableStateOf("fixture")
-    var model by mutableStateOf("")
-    var llmKey by mutableStateOf("")
-    var tavilyKey by mutableStateOf("")
+    var provider by mutableStateOf(System.getenv("FITCHECK_PROVIDER")?.trim()?.takeIf { it.isNotEmpty() } ?: "fixture")
+    var model by mutableStateOf(System.getenv("FITCHECK_MODEL")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
+    var llmKey by mutableStateOf(System.getenv("FITCHECK_LLM_KEY")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
+    var tavilyKey by mutableStateOf(System.getenv("FITCHECK_TAVILY_KEY")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
 }
 @Composable fun ConnectionDialog(c:RuntimeConfig,dismiss:()->Unit) {
     AlertDialog(onDismissRequest=dismiss,title={Text("Desktop connections")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text("Keys are for shopping features only. Enter privately here; values stay in memory until the app closes. No keys are loaded automatically.")
-        OutlinedTextField(c.provider,{c.provider=it.trim()},label={Text("LLM provider: fixture / anthropic")})
-        OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Provider model ID (required for live AI)")})
+        OutlinedTextField(c.provider,{c.provider=it.trim()},label={Text("LLM provider: fixture / openai / anthropic")})
+        OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Provider model ID (e.g. gpt-4o or claude-3-5-sonnet-20241022)")})
         OutlinedTextField(c.llmKey,{c.llmKey=it},label={Text("Application LLM key")},visualTransformation=PasswordVisualTransformation())
         OutlinedTextField(c.tavilyKey,{c.tavilyKey=it},label={Text("Tavily search key")},visualTransformation=PasswordVisualTransformation())
         Text("Saved mode never calls providers. Live search needs Tavily; natural-language AI uses the selected provider. Clear keys after your demo.")
@@ -41,8 +41,15 @@ class ShoppingSession(val room:Room,val saved:Boolean,val config:RuntimeConfig,v
             val tools=ShoppingTools(room,TavilyProvider(config.tavilyKey),log,onStore,onPreview)
             if(config.provider=="anthropic") {
                 require(config.llmKey.isNotBlank() && config.model.isNotBlank())
-                log("Started Koog shopping agent")
+                log("Started Koog shopping agent (Anthropic)")
                 try {AnthropicShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
+                catch(_:TimeoutCancellationException) {log("Agent time limit reached; completing bounded retailer retrieval")}
+                catch(e:CancellationException) {throw e}
+                catch(_:Exception) {log("Agent connection failed; preserving completed results")}
+            } else if(config.provider=="openai") {
+                require(config.llmKey.isNotBlank() && config.model.isNotBlank())
+                log("Started Koog shopping agent (OpenAI)")
+                try {OpenAIShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
                 catch(_:TimeoutCancellationException) {log("Agent time limit reached; completing bounded retailer retrieval")}
                 catch(e:CancellationException) {throw e}
                 catch(_:Exception) {log("Agent connection failed; preserving completed results")}
