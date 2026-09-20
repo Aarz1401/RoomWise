@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+**/build/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+.env*
+!.env.example
+config.local.properties
+*.log
+.tools/
