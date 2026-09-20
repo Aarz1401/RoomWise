@@ -7,5 +7,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
     implementation("ai.koog:koog-agents:1.2.0")
     testImplementation(kotlin("test"))
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
-compose.desktop { application { mainClass = "fitcheck.MainKt" } }
+compose.desktop { application { mainClass = "fitcheck.MainKt"; jvmArgs += "--enable-native-access=ALL-UNNAMED" } }

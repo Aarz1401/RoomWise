@@ -1,0 +1,69 @@
+package fitcheck
+
+import androidx.compose.runtime.*
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.*
+
+class RuntimeConfig {
+    var provider by mutableStateOf("fixture")
+    var model by mutableStateOf("")
+    var llmKey by mutableStateOf("")
+    var tavilyKey by mutableStateOf("")
+}
+@Composable fun ConnectionDialog(c:RuntimeConfig,dismiss:()->Unit) {
+    AlertDialog(onDismissRequest=dismiss,title={Text("Desktop connections")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text("Keys are for shopping features only. Enter privately here; values stay in memory until the app closes. No keys are loaded automatically.")
+        OutlinedTextField(c.provider,{c.provider=it.trim()},label={Text("LLM provider: fixture / anthropic")})
+        OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Provider model ID (required for live AI)")})
+        OutlinedTextField(c.llmKey,{c.llmKey=it},label={Text("Application LLM key")},visualTransformation=PasswordVisualTransformation())
+        OutlinedTextField(c.tavilyKey,{c.tavilyKey=it},label={Text("Tavily search key")},visualTransformation=PasswordVisualTransformation())
+        Text("Saved mode never calls providers. Live search needs Tavily; natural-language AI uses the selected provider. Clear keys after your demo.")
+    }},confirmButton={Button(onClick=dismiss) {Text("Done")}},dismissButton={TextButton(onClick={c.llmKey="";c.tavilyKey=""}) {Text("Clear keys")}})
+}
+data class StoreResult(val products:List<Product>,val status:String)
+fun parseFixtureRequest(text:String):Preferences {
+    val lower=text.lowercase()
+    val budget=Regex("(?:under|below|budget|up to)\\s*(?:aed\\s*)?(\\d+(?:\\.\\d+)?)",RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+    return Preferences(budget=budget,colour=listOf("black","white","grey","blue","red").firstOrNull {it in lower},
+        requiredFeatures=if("armrest" in lower && "without armrest" !in lower) listOf("armrests") else emptyList(),
+        preferredFeatures=if("comfortable" in lower) listOf("comfort") else emptyList(),
+        unknowns=listOf("Fixture parser supports the demo phrase only; verify preferences. Comfort is subjective and unverified."))
+}
+class ShoppingSession(val room:Room,val saved:Boolean,val config:RuntimeConfig,val log:(String)->Unit,
+    val onStore:(String,StoreResult)->Unit,val onPreview:(String,Pose)->Unit) {
+    suspend fun run(prompt:String):Preferences {
+        require(Regex("chair|كرسي",RegexOption.IGNORE_CASE).containsMatchIn(prompt)) {"Describe a chair request"}
+        if(!saved) {
+            require(config.tavilyKey.isNotBlank()) {"Configure Tavily"}
+            val tools=ShoppingTools(room,TavilyProvider(config.tavilyKey),log,onStore,onPreview)
+            if(config.provider=="anthropic") {
+                require(config.llmKey.isNotBlank() && config.model.isNotBlank())
+                log("Started Koog shopping agent")
+                try {AnthropicShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
+                catch(_:TimeoutCancellationException) {log("Agent time limit reached; completing bounded retailer retrieval")}
+                catch(e:CancellationException) {throw e}
+                catch(_:Exception) {log("Agent connection failed; preserving completed results")}
+            }
+            if(tools.preferences==null) {
+                val fallback=parseFixtureRequest(prompt)
+                tools.set_preferences(kotlinx.serialization.json.Json.encodeToString(Preferences.serializer(),fallback))
+                log("Used limited local request parser; verify displayed preferences")
+            }
+            tools.read_room_summary()
+            tools.finishRetrieval()
+            return tools.preferences!!
+        }
+        val request=parseFixtureRequest(prompt)
+        log("Parsed demo request using fixture parser (no LLM)")
+        for(store in listOf("Amazon UAE","Noon UAE","Temu")) {
+            delay(100)
+            val p=demoProducts().filter {it.retailer==store}
+            onStore(store,StoreResult(p,"Saved fixture"));log("Loaded $store fixture")
+            p.filter {it.previewSize()==null}.forEach {log("Dimensions missing: ${it.title}")}
+        }
+        return request
+    }
+}
