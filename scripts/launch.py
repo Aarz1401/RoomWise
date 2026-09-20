@@ -34,25 +34,24 @@ def main():
     java_home, java_bin = find_java()
 
     print("=" * 60)
-    print(" FitCheck — Secure Desktop Launcher")
+    print(" RoomWise — Secure Desktop Launcher")
     print("=" * 60)
     print("All keys entered here stay in memory and are passed solely to the")
     print("desktop application child process. Keys are never logged or stored.\n")
 
-    # Ensure application jar is built before collecting credentials
-    if not os.path.isfile(jar_path):
-        print("Pre-building desktop application jar (no secrets involved)...")
-        gradle_env = os.environ.copy()
-        if java_home:
-            gradle_env["JAVA_HOME"] = java_home
-        res = subprocess.run(
-            ["./gradlew", ":desktop:packageUberJarForCurrentOS", "--console=plain"],
-            cwd=repo_root, env=gradle_env
-        )
-        if res.returncode != 0 or not os.path.isfile(jar_path):
-            print("\nError: Failed to build desktop application jar.", file=sys.stderr)
-            sys.exit(1)
-        print("Desktop application built successfully.\n")
+    # Always ensure application jar is up-to-date before collecting credentials
+    print("Verifying / building desktop application jar (incremental, no secrets)...")
+    gradle_env = os.environ.copy()
+    if java_home:
+        gradle_env["JAVA_HOME"] = java_home
+    res = subprocess.run(
+        ["./gradlew", ":desktop:packageUberJarForCurrentOS", "--console=plain"],
+        cwd=repo_root, env=gradle_env
+    )
+    if res.returncode != 0 or not os.path.isfile(jar_path):
+        print("\nError: Failed to build desktop application jar.", file=sys.stderr)
+        sys.exit(1)
+    print("Desktop application is up to date.\n")
 
     # Non-secret provider / model selection
     default_provider = "openai"
