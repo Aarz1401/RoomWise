@@ -286,7 +286,7 @@
 					FitCheckShared,
 					"-lsqlite3",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.fitcheck.RoomWise.$(DEVELOPMENT_TEAM)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fitcheck.prototype;
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = dev.fitcheck.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -316,7 +316,7 @@
 					FitCheckShared,
 					"-lsqlite3",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.fitcheck.RoomWise.$(DEVELOPMENT_TEAM)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fitcheck.prototype;
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = dev.fitcheck.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = "1,2";
