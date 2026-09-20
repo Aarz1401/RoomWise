@@ -327,9 +327,9 @@ fun RoomWiseApp() {
 
                                         val check = checkPlacement(room!!, dimensions, pose)
                                         val conciseStatus = when {
+                                            check.collisions.isNotEmpty() -> "Overlaps ${check.collisions.joinToString()}"
                                             !check.complete -> "Boundary not verified"
                                             check.boundary != "Inside scanned boundary" -> "Outside scanned boundary"
-                                            check.collisions.isNotEmpty() -> "Overlaps ${check.collisions.joinToString()}"
                                             check.fits -> "Fits captured geometry"
                                             else -> "Fit not confirmed"
                                         }
@@ -423,17 +423,18 @@ fun RoomWiseApp() {
                                 enabled = room != null && !isSearching,
                                 onClick = {
                                     if (!saved) {
-                                        val hasKeys = config.tavilyKey.isNotBlank() &&
-                                            (config.provider == "fixture" || config.llmKey.isNotBlank())
+                                        val liveProviderValid = config.provider in listOf("openai", "anthropic")
+                                        val hasKeys = liveProviderValid && config.tavilyKey.isNotBlank() && config.llmKey.isNotBlank() && config.model.isNotBlank()
                                         if (!hasKeys) {
                                             settings = true
-                                            status = "Live search requires a Tavily key and LLM key. Enter them in Connections, or use sample mode."
+                                            status = if (!liveProviderValid) "Live search requires OpenAI or Anthropic provider. Select one in Connections, or use sample mode."
+                                                     else if (config.model.isBlank()) "Live search requires a model ID (e.g. gpt-4o). Configure in Connections."
+                                                     else "Live search requires a Tavily key and LLM key. Enter them in Connections, or use sample mode."
                                             return@Button
                                         }
                                     }
 
-                                    products = emptyList()
-                                    selectedId = null
+                                    val previousProducts = products
                                     stores = emptyMap()
                                     activity.clear()
 
@@ -452,6 +453,7 @@ fun RoomWiseApp() {
                                             status = "Found ${products.size} candidates across retailers."
                                         } catch (e: CancellationException) {
                                             status = "Search cancelled. Previous results preserved."
+                                            products = previousProducts
                                             throw e
                                         } catch (_: Exception) {
                                             status = "Search failed. Check Connections or try sample mode."

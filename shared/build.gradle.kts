@@ -1,6 +1,7 @@
 plugins { kotlin("multiplatform"); kotlin("plugin.serialization") }
 kotlin {
     jvm()
+    macosArm64 { binaries.framework { baseName = "FitCheckShared"; isStatic = true } }
     iosArm64 { binaries.framework { baseName = "FitCheckShared"; isStatic = true } }
     iosSimulatorArm64 { binaries.framework { baseName = "FitCheckShared"; isStatic = true } }
     sourceSets {

@@ -5,255 +5,909 @@ import simd
 import FitCheckShared
 
 private let forestGreen = Color(red: 0.14, green: 0.29, blue: 0.21)
-private let sageBg = Color(red: 0.94, green: 0.95, blue: 0.94)
+private let sageSurface = Color(red: 0.94, green: 0.95, blue: 0.94)
+private let sageBorder = Color(red: 0.86, green: 0.89, blue: 0.87)
+private let openingsAmber = Color(red: 0.73, green: 0.41, blue: 0.13)
+private let charcoalText = Color(red: 0.09, green: 0.13, blue: 0.11)
 
-@main struct FitCheckApp: App {
-    var body: some Scene { WindowGroup { ContentView() } }
+extension Product: @retroactive Identifiable {}
+
+@main
+struct FitCheckApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+    }
 }
 
 struct ContentView: View {
-    @StateObject private var capture = CaptureController()
-    @State private var scanning = false
-    @State private var sharing = false
+    @StateObject private var capture = RoomCaptureController()
+    @StateObject private var credentials = SessionCredentials()
+
+    @State private var activeRoom: Room = RoomPersistence.loadSavedRoom() ?? DemoKt.demoRoom()
+    @State private var queryText: String = RoomPersistence.loadLastQuery()
+    @State private var sampleMode: Bool = true
+    @State private var isSearching: Bool = false
+    @State private var searchTask: Task<Void, Never>? = nil
+
+    @State private var searchLogs: [String] = []
+    @State private var retailerStatuses: [String: String] = [
+        "Amazon UAE": "Sample fixture",
+        "Noon UAE": "Sample fixture",
+        "Temu": "Sample fixture"
+    ]
+    @State private var products: [Product] = DemoKt.demoProducts()
+    @State private var selectedProduct: Product? = DemoKt.demoProducts().first
+    @State private var chairPose: Pose = Pose(x: 2.0, z: 2.0, yaw: 0.0)
+
+    // Sheets & Dialogs
+    @State private var showConnections: Bool = false
+    @State private var showScanSheet: Bool = false
+    @State private var showShareSheet: Bool = false
+    @State private var exportURL: URL? = nil
+    @State private var showFileImporter: Bool = false
+    @State private var editingProductForDims: Product? = nil
+    @State private var detailsProduct: Product? = nil
+    @State private var statusBanner: String = "Sample room loaded · 3 sample chairs"
+    @State private var showSearchDetails: Bool = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 18) {
-                // Header
-                HStack {
-                    Text("RoomWise")
-                        .font(.title2.bold())
+            ScrollView {
+                VStack(spacing: 16) {
+                    // 1. Header
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("RoomWise")
+                                    .font(.title3.bold())
+                                    .foregroundColor(forestGreen)
+                                Text("—")
+                                    .foregroundColor(.secondary)
+                                Text(activeRoom.name)
+                                    .font(.subheadline)
+                                    .foregroundColor(charcoalText)
+                                    .lineLimit(1)
+                            }
+                            if activeRoom.savedDemo {
+                                Text("Sample room")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Menu {
+                            Button(action: { showScanSheet = true }) {
+                                Label("Scan room (LiDAR)", systemImage: "viewfinder")
+                            }
+                            Button(action: {
+                                activeRoom = DemoKt.demoRoom()
+                                statusBanner = "Sample room loaded"
+                            }) {
+                                Label("Load sample room", systemImage: "cube.transparent")
+                            }
+                            Button(action: { showFileImporter = true }) {
+                                Label("Import room file", systemImage: "square.and.arrow.down")
+                            }
+                            Button(action: {
+                                if let url = RoomPersistence.createExportFile(for: activeRoom) {
+                                    exportURL = url
+                                    showShareSheet = true
+                                }
+                            }) {
+                                Label("Export room file", systemImage: "square.and.arrow.up")
+                            }
+                            Divider()
+                            Button(action: { showConnections = true }) {
+                                Label("Connections", systemImage: "key")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.title3)
+                                .foregroundColor(forestGreen)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+
+                    // 2. Room Floor Plan & Placement Canvas
+                    FloorPlanCanvas(
+                        room: activeRoom,
+                        selectedProduct: selectedProduct,
+                        pose: $chairPose,
+                        onPoseChange: { chairPose = $0 }
+                    )
+                    .padding(.horizontal)
+
+                    // 3. Shopping Sidebar / Discovery
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Find furniture.")
+                            .font(.headline)
+                            .foregroundColor(charcoalText)
+                        Text("Describe the chair you’re looking for.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+
+                        // Search Input
+                        HStack(spacing: 8) {
+                            TextField("e.g. Black office chair with armrests", text: $queryText)
+                                .textFieldStyle(.roundedBorder)
+                                .autocorrectionDisabled()
+
+                            if isSearching {
+                                Button("Cancel") {
+                                    cancelSearch()
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(openingsAmber)
+                                .controlSize(.regular)
+                            } else {
+                                Button("Search") {
+                                    performSearch()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(forestGreen)
+                                .controlSize(.regular)
+                                .disabled(queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+
+                        // Sample Mode Toggle
+                        HStack {
+                            Toggle("Sample mode", isOn: $sampleMode)
+                                .toggleStyle(SwitchToggleStyle(tint: forestGreen))
+                                .font(.subheadline)
+                            Spacer()
+                            if sampleMode {
+                                Text("Offline demo")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        // Retailer Status Row (3 equal cells)
+                        HStack(spacing: 8) {
+                            ForEach(["Amazon UAE", "Noon UAE", "Temu"], id: \.self) { store in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(store)
+                                        .font(.caption2.bold())
+                                        .foregroundColor(charcoalText)
+                                        .lineLimit(1)
+                                    Text(retailerStatuses[store] ?? "Pending")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(sageSurface)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+
+                        // Status Banner
+                        if !statusBanner.isEmpty {
+                            Text(statusBanner)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+
+                        // Product Cards Shortlist
+                        VStack(spacing: 12) {
+                            ForEach(products, id: \.id) { product in
+                                ProductCardView(
+                                    product: product,
+                                    isSelected: selectedProduct?.id == product.id,
+                                    isLowestPrice: isLowestPrice(product: product),
+                                    onPreview: {
+                                        selectedProduct = product
+                                    },
+                                    onEditDimensions: {
+                                        editingProductForDims = product
+                                    },
+                                    onDetails: {
+                                        detailsProduct = product
+                                    }
+                                )
+                            }
+                        }
+
+                        // Collapsible Search Details
+                        DisclosureGroup("Search details (\(searchLogs.count))", isExpanded: $showSearchDetails) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(searchLogs, id: \.self) { log in
+                                    Text("• \(log)")
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                        }
+                        .font(.caption)
                         .foregroundColor(forestGreen)
-                    Spacer()
+                        .padding(.top, 4)
+                    }
+                    .padding(.horizontal)
                 }
-                .padding(.horizontal)
-                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showScanSheet) {
+                ScanSheetView(
+                    controller: capture,
+                    onAccept: { newRoom in
+                        activeRoom = newRoom
+                        RoomPersistence.saveRoom(json: GeometryKt.roomJson.encodeToString(serializer: Room.companion.serializer(), value: newRoom))
+                        statusBanner = "Scanned room accepted and saved"
+                        showScanSheet = false
+                    },
+                    onDismiss: {
+                        showScanSheet = false
+                    }
+                )
+            }
+            .sheet(isPresented: $showConnections) {
+                ConnectionsSheetView(credentials: credentials)
+            }
+            .sheet(isPresented: $showShareSheet) {
+                if let url = exportURL {
+                    ShareSheet(url: url)
+                }
+            }
+            .sheet(item: $editingProductForDims) { prod in
+                EditDimensionsSheetView(product: prod) { updated in
+                    if let idx = products.firstIndex(where: { $0.id == updated.id }) {
+                        products[idx] = updated
+                        if selectedProduct?.id == updated.id {
+                            selectedProduct = updated
+                        }
+                    }
+                }
+            }
+            .sheet(item: $detailsProduct) { prod in
+                ProductDetailsSheetView(product: prod)
+            }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json]) { result in
+                switch result {
+                case .success(let url):
+                    if let text = try? String(contentsOf: url), !text.isEmpty {
+                        let validated = RoomBridge().validate(text: text)
+                        if !validated.isEmpty {
+                            let room = GeometryKt.decodeRoom(text: validated)
+                            activeRoom = room
+                            RoomPersistence.saveRoom(json: validated)
+                            statusBanner = "Imported room: \(room.name)"
+                        } else {
+                            statusBanner = "Imported room failed validation."
+                        }
+                    }
+                case .failure(let err):
+                    statusBanner = "Import error: \(err.localizedDescription)"
+                }
+            }
+        }
+    }
 
-                if scanning {
-                    CaptureView(controller: capture)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
-                        .padding(.horizontal)
+    // MARK: - Search Orchestration
 
-                    Text("Move slowly to scan all walls, openings, and furniture.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+    private func performSearch() {
+        RoomPersistence.saveLastQuery(queryText)
+        isSearching = true
+        searchLogs.removeAll()
+        searchLogs.append("Started search: \"\(queryText)\"")
 
-                    Button("Finish scan") {
-                        capture.isProcessing = true
-                        capture.view.captureSession.stop()
-                        scanning = false
+        if sampleMode {
+            // Offline demo mode
+            let prefs = ProductExtractionKt.parseFixtureRequest(text: queryText)
+            searchLogs.append("Parsed fixture request: budget \(prefs.budget != nil ? "AED \(prefs.budget!)" : "none"), colour \(prefs.colour ?? "any")")
+            let demo = DemoKt.demoProducts()
+            products = demo
+            selectedProduct = demo.first
+            for store in ["Amazon UAE", "Noon UAE", "Temu"] {
+                retailerStatuses[store] = "Sample fixture"
+            }
+            statusBanner = "Sample products loaded (offline demo)"
+            isSearching = false
+            return
+        }
+
+        // Live mode
+        if let err = credentials.validationError {
+            statusBanner = err
+            showConnections = true
+            isSearching = false
+            return
+        }
+
+        searchTask = Task {
+            do {
+                let agent = ShoppingAgent()
+                _ = try await agent.run(
+                    prompt: queryText,
+                    room: activeRoom,
+                    credentials: credentials,
+                    onStatus: { msg in
+                        DispatchQueue.main.async {
+                            searchLogs.append(msg)
+                            statusBanner = msg
+                        }
+                    },
+                    onStoreUpdate: { store, prods, status in
+                        DispatchQueue.main.async {
+                            retailerStatuses[store] = status
+                            if !prods.isEmpty {
+                                // Merge products
+                                var current = products.filter { $0.retailer != store }
+                                current.append(contentsOf: prods)
+                                products = current
+                                if selectedProduct == nil || selectedProduct?.retailer == store {
+                                    selectedProduct = prods.first
+                                }
+                            }
+                        }
+                    },
+                    onPreview: { id, pose in
+                        DispatchQueue.main.async {
+                            if let found = products.first(where: { $0.id == id }) {
+                                selectedProduct = found
+                                chairPose = pose
+                            }
+                        }
+                    }
+                )
+                DispatchQueue.main.async {
+                    statusBanner = "Search completed"
+                    isSearching = false
+                }
+            } catch is CancellationError {
+                DispatchQueue.main.async {
+                    statusBanner = "Search cancelled; existing results preserved."
+                    searchLogs.append("Search was cancelled.")
+                    isSearching = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    statusBanner = "Search error: \(error.localizedDescription)"
+                    searchLogs.append("Error: \(error.localizedDescription)")
+                    isSearching = false
+                }
+            }
+        }
+    }
+
+    private func cancelSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+    }
+
+    private func isLowestPrice(product: Product) -> Bool {
+        guard let price = product.price?.doubleValue, price > 0 else { return false }
+        guard product.previewSize() != nil else { return false }
+        let validPrices = products.compactMap { p -> Double? in
+            guard p.previewSize() != nil else { return nil }
+            return p.price?.doubleValue
+        }
+        guard let minPrice = validPrices.min() else { return false }
+        return abs(price - minPrice) < 0.01
+    }
+}
+
+// MARK: - Product Card View
+
+struct ProductCardView: View {
+    let product: Product
+    let isSelected: Bool
+    let isLowestPrice: Bool
+    let onPreview: () -> Void
+    let onEditDimensions: () -> Void
+    let onDetails: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(product.retailer)
+                    .font(.caption.bold())
+                    .foregroundColor(forestGreen)
+                Spacer()
+                if isLowestPrice {
+                    Text("Lowest price in these results")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(sageSurface)
+                        .foregroundColor(forestGreen)
+                        .clipShape(Capsule())
+                }
+                if product.savedDemo {
+                    Text("Sample fixture")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Text(product.title)
+                .font(.subheadline.bold())
+                .foregroundColor(charcoalText)
+                .lineLimit(2)
+
+            HStack {
+                if let price = product.price?.doubleValue, let curr = product.currency {
+                    Text("\(curr) \(String(format: "%.2f", price))")
+                        .font(.headline)
+                        .foregroundColor(charcoalText)
+                } else {
+                    Text("Price unavailable")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                if let dims = product.previewSize() {
+                    Text("\(Int(round(dims.width * 100))) × \(Int(round(dims.depth * 100))) × \(Int(round(dims.height * 100))) cm")
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("Dimensions unavailable")
+                        .font(.caption)
+                        .foregroundColor(openingsAmber)
+                }
+            }
+
+            // Plain-language feature badges
+            if !product.features.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(product.features, id: \.name) { f in
+                        let statusText = f.status == EvidenceStatus.supported ? "Listed" :
+                                         f.status == EvidenceStatus.unsupported ? "Not listed" : "Not verified"
+                        Text("\(f.name): \(statusText)")
+                            .font(.system(size: 10))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(sageSurface)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+            }
+
+            // Actions
+            HStack(spacing: 8) {
+                if product.previewSize() != nil {
+                    Button("Preview in room") {
+                        onPreview()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isSelected ? forestGreen : Color.secondary.opacity(0.15))
+                    .foregroundColor(isSelected ? .white : forestGreen)
+                    .controlSize(.small)
+                } else {
+                    Button("Add dimensions") {
+                        onEditDimensions()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(forestGreen)
-                    .controlSize(.large)
-                } else if capture.isProcessing {
-                    Spacer()
-                    ProgressView("Processing room geometry…")
-                        .font(.headline)
+                    .controlSize(.small)
+                }
+
+                Button("Edit") {
+                    onEditDimensions()
+                }
+                .buttonStyle(.bordered)
+                .tint(forestGreen)
+                .controlSize(.small)
+
+                Button("Details") {
+                    onDetails()
+                }
+                .buttonStyle(.bordered)
+                .tint(forestGreen)
+                .controlSize(.small)
+
+                Spacer()
+
+                if let url = URL(string: product.url) {
+                    Link("Store ↗", destination: url)
+                        .font(.caption)
+                        .foregroundColor(forestGreen)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .padding(12)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isSelected ? forestGreen : sageBorder, lineWidth: isSelected ? 2 : 1)
+        )
+    }
+}
+
+// MARK: - Scan Sheet View
+
+struct ScanSheetView: View {
+    @ObservedObject var controller: RoomCaptureController
+    let onAccept: (Room) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                switch controller.phase {
+                case .idle:
+                    VStack(spacing: 16) {
+                        Spacer()
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 64))
+                            .foregroundColor(forestGreen)
+                        Text("Scan your room")
+                            .font(.title3.bold())
+                            .foregroundColor(forestGreen)
+                        Text("Capture the room using your iPhone’s LiDAR scanner, then review and preview chairs directly on your phone.")
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 32)
+
+                        Button("Start scan") {
+                            controller.startScan()
+                        }
+                        .buttonStyle(.borderedProminent)
                         .tint(forestGreen)
-                    Text("Aligning walls and detected objects…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
-                    Spacer()
-                } else if let room = capture.room {
+                        .controlSize(.large)
+                        Spacer()
+                    }
+
+                case .scanning:
+                    VStack(spacing: 12) {
+                        CaptureViewRepresentable(controller: controller)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .padding(.horizontal)
+
+                        Text("Move slowly to scan all walls, openings, and furniture.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+
+                        HStack(spacing: 16) {
+                            Button("Cancel") {
+                                controller.cancelScan()
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(openingsAmber)
+                            .controlSize(.large)
+
+                            Button("Finish scan") {
+                                controller.finishScan()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(forestGreen)
+                            .controlSize(.large)
+                        }
+                    }
+
+                case .processing:
+                    VStack(spacing: 16) {
+                        Spacer()
+                        ProgressView("Processing room geometry…")
+                            .font(.headline)
+                            .tint(forestGreen)
+                        Text("Aligning walls and detected furniture…")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+
+                        if controller.isProcessingLongerThanExpected {
+                            VStack(spacing: 8) {
+                                Text("Processing is taking longer than expected.")
+                                    .font(.caption)
+                                    .foregroundColor(openingsAmber)
+                                Button("Cancel and retry") {
+                                    controller.cancelScan()
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(openingsAmber)
+                                .controlSize(.small)
+                            }
+                            .padding(.top, 16)
+                        }
+                        Spacer()
+                    }
+
+                case .reviewing(let room):
                     VStack(spacing: 14) {
                         Text("Review scan")
                             .font(.headline)
                             .foregroundColor(forestGreen)
                         Text("\(room.walls.count) walls · \(room.doors.count + room.windows.count + room.openings.count) openings · \(room.objects.count) objects")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundColor(.secondary)
 
                         RoomReview(room: room)
-                            .frame(height: 300)
-                            .padding(.horizontal)
-
-                        Text("Objects are dimension footprints. Full boundary verification completes on Mac.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                            .frame(height: 280)
                             .padding(.horizontal)
 
                         VStack(spacing: 10) {
-                            Button(action: {
-                                capture.export()
-                                sharing = capture.exportURL != nil
-                            }) {
-                                Label("Send to Mac", systemImage: "square.and.arrow.up")
-                                    .frame(maxWidth: .infinity)
+                            Button("Accept scan") {
+                                if let raw = try? RoomExporter.data(room),
+                                   let validated = RoomBridge().validate(text: String(decoding: raw, as: UTF8.self)).data(using: .utf8),
+                                   let jsonStr = String(data: validated, encoding: .utf8) {
+                                    let decoded = GeometryKt.decodeRoom(text: jsonStr)
+                                    onAccept(decoded)
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(forestGreen)
                             .controlSize(.large)
 
-                            Button("Scan again") {
-                                capture.reset()
+                            HStack(spacing: 16) {
+                                Button("Scan again") {
+                                    controller.startScan()
+                                }
+                                .foregroundColor(forestGreen)
+
+                                Button("Discard") {
+                                    controller.discardReview()
+                                    onDismiss()
+                                }
+                                .foregroundColor(openingsAmber)
                             }
-                            .foregroundColor(forestGreen)
                         }
                         .padding(.horizontal)
                     }
-                } else {
-                    Spacer()
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 64))
-                        .foregroundColor(forestGreen)
-                        .padding(.bottom, 6)
 
-                    Text("Scan your room")
-                        .font(.title3.bold())
-                        .foregroundColor(forestGreen)
+                case .failed(let msg):
+                    VStack(spacing: 16) {
+                        Spacer()
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 50))
+                            .foregroundColor(openingsAmber)
+                        Text("Scan failed")
+                            .font(.headline)
+                        Text(msg)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
 
-                    Text("Capture the room using your iPhone’s LiDAR scanner, then share the room file to your Mac.")
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 32)
-
-                    Button("Scan room") {
-                        guard !capture.isProcessing else { return }
-                        guard RoomCaptureSession.isSupported else {
-                            capture.message = "RoomPlan requires a LiDAR-equipped iPhone. Simulator is not supported."
-                            return
+                        Button("Try again") {
+                            controller.startScan()
                         }
-                        capture.reset()
-                        AVCaptureDevice.requestAccess(for: .video) { allowed in
-                            DispatchQueue.main.async {
-                                if allowed {
-                                    scanning = true
-                                    capture.message = "Move slowly and scan all walls and furniture."
-                                } else {
-                                    capture.message = "Camera permission is required. Enable in Settings → RoomWise → Camera."
+                        .buttonStyle(.borderedProminent)
+                        .tint(forestGreen)
+                        Spacer()
+                    }
+                }
+            }
+            .navigationTitle("LiDAR Scan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        if case .scanning = controller.phase {
+                            controller.cancelScan()
+                        }
+                        onDismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Connections Sheet View
+
+struct ConnectionsSheetView: View {
+    @ObservedObject var credentials: SessionCredentials
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: Text("Runtime Connections"), footer: Text("Keys are kept in memory for this session only and are never written to disk, exported rooms, or logs.")) {
+                    Picker("LLM Provider", selection: $credentials.provider) {
+                        Text("OpenAI").tag("openai")
+                        Text("Anthropic").tag("anthropic")
+                    }
+                    TextField("Model ID (e.g. gpt-4o)", text: $credentials.model)
+                    SecureField("Application LLM Key", text: $credentials.apiKey)
+                    SecureField("Tavily Search Key", text: $credentials.tavilyKey)
+                }
+
+                Section {
+                    Button("Clear keys", role: .destructive) {
+                        credentials.clear()
+                    }
+                }
+            }
+            .navigationTitle("Connections")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Edit Dimensions Sheet View
+
+struct EditDimensionsSheetView: View {
+    let product: Product
+    let onSave: (Product) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var widthCm: String = ""
+    @State private var depthCm: String = ""
+    @State private var heightCm: String = ""
+
+    init(product: Product, onSave: @escaping (Product) -> Void) {
+        self.product = product
+        self.onSave = onSave
+        if let dims = product.previewSize() {
+            _widthCm = State(initialValue: "\(Int(round(dims.width * 100)))")
+            _depthCm = State(initialValue: "\(Int(round(dims.depth * 100)))")
+            _heightCm = State(initialValue: "\(Int(round(dims.height * 100)))")
+        } else {
+            _widthCm = State(initialValue: "60")
+            _depthCm = State(initialValue: "60")
+            _heightCm = State(initialValue: "100")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: Text("Assembled Dimensions (cm)"), footer: Text("Manual dimensions will be explicitly labelled as user-entered and will enable room preview.")) {
+                    HStack {
+                        Text("Width:")
+                        TextField("cm", text: $widthCm)
+                            .keyboardType(.numberPad)
+                    }
+                    HStack {
+                        Text("Depth:")
+                        TextField("cm", text: $depthCm)
+                            .keyboardType(.numberPad)
+                    }
+                    HStack {
+                        Text("Height:")
+                        TextField("cm", text: $heightCm)
+                            .keyboardType(.numberPad)
+                    }
+                }
+            }
+            .navigationTitle("Add Dimensions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        if let w = Double(widthCm), let d = Double(depthCm), let h = Double(heightCm),
+                           w > 0, d > 0, h > 0 {
+                            let dims = Dimensions(width: w / 100.0, depth: d / 100.0, height: h / 100.0)
+                            let evidence = SizeEvidence(
+                                size: dims,
+                                source: "User-entered dimensions: \(Int(w)) × \(Int(d)) × \(Int(h)) cm",
+                                origin: "user",
+                                kind: "assembled",
+                                unit: "m"
+                            )
+                            let updated = product.doCopy(
+                                id: product.id,
+                                retailer: product.retailer,
+                                title: product.title,
+                                url: product.url,
+                                imageUrl: product.imageUrl,
+                                price: product.price,
+                                currency: product.currency,
+                                retrievedAt: product.retrievedAt,
+                                variant: product.variant,
+                                seller: product.seller,
+                                dimensions: evidence,
+                                features: product.features,
+                                delivery: product.delivery,
+                                availability: product.availability,
+                                issues: product.issues,
+                                source: product.source,
+                                savedDemo: product.savedDemo
+                            )
+                            onSave(updated)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Product Details Sheet View
+
+struct ProductDetailsSheetView: View {
+    let product: Product
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(header: Text("Overview")) {
+                    LabeledContent("Retailer", value: product.retailer)
+                    LabeledContent("Title", value: product.title)
+                    if let price = product.price?.doubleValue, let curr = product.currency {
+                        LabeledContent("Price", value: "\(curr) \(String(format: "%.2f", price))")
+                    } else {
+                        LabeledContent("Price", value: "Price unavailable")
+                    }
+                    if let variant = product.variant {
+                        LabeledContent("Variant / Model", value: variant)
+                    }
+                    if let seller = product.seller {
+                        LabeledContent("Seller", value: seller)
+                    }
+                    LabeledContent("Retrieved", value: product.retrievedAt)
+                }
+
+                Section(header: Text("Dimensions & Evidence")) {
+                    if let dims = product.dimensions {
+                        LabeledContent("Origin", value: dims.origin)
+                        LabeledContent("Kind", value: dims.kind)
+                        LabeledContent("Source", value: dims.source)
+                    } else {
+                        Text("No assembled dimensions extracted from listing.")
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                if !product.features.isEmpty {
+                    Section(header: Text("Feature Evidence")) {
+                        ForEach(product.features, id: \.name) { f in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(f.name.capitalized)
+                                        .font(.subheadline.bold())
+                                    Spacer()
+                                    Text(f.status == EvidenceStatus.supported ? "Listed" :
+                                         f.status == EvidenceStatus.unsupported ? "Not listed" : "Not verified")
+                                        .font(.caption)
+                                        .foregroundColor(f.status == EvidenceStatus.supported ? forestGreen : openingsAmber)
+                                }
+                                if !f.source.isEmpty {
+                                    Text(f.source)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
                                 }
                             }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(forestGreen)
-                    .controlSize(.large)
-                    .padding(.top, 8)
-
-                    Spacer()
                 }
 
-                Text(capture.message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+                if !product.issues.isEmpty {
+                    Section(header: Text("Notes & Uncertainty")) {
+                        ForEach(product.issues, id: \.self) { issue in
+                            Text("• \(issue)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
             }
+            .navigationTitle("Product Details")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $sharing) {
-                if let url = capture.exportURL { ShareSheet(url: url) }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }
 }
 
-final class CaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate {
-    lazy var view: RoomCaptureView = {
-        let captureView = RoomCaptureView(frame: .zero)
-        captureView.delegate = self
-        return captureView
-    }()
-    @Published var room: CapturedRoom?
-    @Published var isProcessing = false
-    @Published var message = "LiDAR capture stays on your phone. Share the room file to your Mac."
-    @Published var exportURL: URL?
-
-    override init() { super.init() }
-    required init?(coder: NSCoder) { super.init() }
-    func encode(with coder: NSCoder) { /* Capture sessions are transient. */ }
-
-    func reset() {
-        room = nil
-        exportURL = nil
-        isProcessing = false
-    }
-
-    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
-        if error != nil {
-            DispatchQueue.main.async {
-                self.isProcessing = false
-                self.message = "Scan processing failed. Please try again."
-            }
-            return false
-        }
-        DispatchQueue.main.async { self.isProcessing = true }
-        return true
-    }
-
-    func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
-        DispatchQueue.main.async {
-            self.isProcessing = false
-            if error == nil {
-                self.room = processedResult
-                self.message = "Scan ready. Review and send to Mac."
-            } else {
-                self.message = "Scan failed. Please try again."
-            }
-        }
-    }
-
-    func export() {
-        exportURL = nil
-        guard let room else { return }
-        do {
-            let raw = try RoomExporter.data(room)
-            let validated = RoomBridge().validate(text: String(decoding: raw, as: UTF8.self))
-            guard !validated.isEmpty, let data = validated.data(using: .utf8) else {
-                message = "Room geometry failed validation. Please scan again."
-                return
-            }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("RoomWise-room.json")
-            try data.write(to: url, options: .atomic)
-            exportURL = url
-        } catch {
-            message = "Could not export room file. Please try again."
-        }
-    }
-}
-
-struct CaptureView: UIViewRepresentable {
-    let controller: CaptureController
-    func makeUIView(context: Context) -> RoomCaptureView {
-        controller.view.captureSession.run(configuration: RoomCaptureSession.Configuration())
-        return controller.view
-    }
-    func updateUIView(_ uiView: RoomCaptureView, context: Context) {}
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-enum RoomExporter {
-    static func element(_ id: UUID, _ kind: String, _ d: SIMD3<Float>, _ t: simd_float4x4) -> [String: Any] {
-        ["id": id.uuidString, "kind": kind,
-         "dimensions": ["width": Double(d.x), "height": Double(d.y), "depth": Double(d.z)],
-         "pose": ["x": Double(t.columns.3.x), "z": Double(t.columns.3.z), "yaw": Double(atan2(t.columns.0.z, t.columns.0.x))],
-         "transform": (0..<4).flatMap { col in (0..<4).map { row in Double(t[col][row]) } }]
-    }
-    static func data(_ r: CapturedRoom) throws -> Data {
-        let surfaces = r.doors + r.windows + r.openings
-        let json: [String: Any] = [
-            "schemaVersion": 1, "units": "m", "coordinates": "right-handed:Y-up:floor-XZ:yaw-X-toward-Z",
-            "name": "iPhone room scan", "capturedAt": ISO8601DateFormatter().string(from: Date()),
-            "walls": r.walls.map { element($0.identifier, "wall", $0.dimensions, $0.transform) },
-            "openings": surfaces.map { element($0.identifier, String(describing: $0.category), $0.dimensions, $0.transform) },
-            "objects": r.objects.map { element($0.identifier, String(describing: $0.category), $0.dimensions, $0.transform) },
-            "boundary": [], "boundaryComplete": false, "savedDemo": false
-        ]
-        return try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-    }
-}
+// MARK: - Room Review Canvas
 
 struct RoomReview: View {
     let room: CapturedRoom
@@ -287,7 +941,15 @@ struct RoomReview: View {
                 context.fill(path, with: .color(forestGreen.opacity(0.22)))
             }
         }
-        .background(sageBg)
+        .background(sageSurface)
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

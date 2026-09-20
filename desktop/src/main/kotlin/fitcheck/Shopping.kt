@@ -24,14 +24,6 @@ class RuntimeConfig {
     }},confirmButton={Button(onClick=dismiss) {Text("Done")}},dismissButton={TextButton(onClick={c.llmKey="";c.tavilyKey=""}) {Text("Clear keys")}})
 }
 data class StoreResult(val products:List<Product>,val status:String)
-fun parseFixtureRequest(text:String):Preferences {
-    val lower=text.lowercase()
-    val budget=Regex("(?:under|below|budget|up to)\\s*(?:aed\\s*)?(\\d+(?:\\.\\d+)?)",RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDoubleOrNull()
-    return Preferences(budget=budget,colour=listOf("black","white","grey","blue","red").firstOrNull {it in lower},
-        requiredFeatures=if("armrest" in lower && "without armrest" !in lower) listOf("armrests") else emptyList(),
-        preferredFeatures=if("comfortable" in lower) listOf("comfort") else emptyList(),
-        unknowns=listOf("Fixture parser supports the demo phrase only; verify preferences. Comfort is subjective and unverified."))
-}
 class ShoppingSession(val room:Room,val saved:Boolean,val config:RuntimeConfig,val log:(String)->Unit,
     val onStore:(String,StoreResult)->Unit,val onPreview:(String,Pose)->Unit) {
     suspend fun run(prompt:String):Preferences {

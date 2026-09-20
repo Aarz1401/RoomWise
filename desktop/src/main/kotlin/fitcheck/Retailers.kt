@@ -9,19 +9,6 @@ import java.time.Instant
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-enum class Retailer(val label:String,val domain:String) {
-    AMAZON("Amazon UAE","amazon.ae"), NOON("Noon UAE","noon.com"), TEMU("Temu","temu.com");
-    fun accepts(url:String):Boolean = runCatching {
-        val u=URI(url);val host=u.host?.lowercase().orEmpty()
-        u.scheme=="https" && u.userInfo==null && (host==domain || host.endsWith(".$domain")) &&
-            when(this) {
-                AMAZON -> Regex("/(?:dp|gp/product)/[A-Z0-9]{10}(?:[/?]|$)",RegexOption.IGNORE_CASE).containsMatchIn(u.path+"/")
-                NOON -> u.path.contains("/uae-en/") && (u.path.contains("/p/") || u.path.contains("/p"))
-                TEMU -> Regex("(?:-g-\\d+|/goods\\.html)").containsMatchIn(u.path)
-            }
-    }.getOrDefault(false)
-}
-data class Listing(val id:String,val retailer:Retailer,val title:String,val url:String,val snippet:String,val imageUrl:String?=null)
 interface RetailerProvider {
     suspend fun search(store:Retailer,request:Preferences):List<Listing>
     suspend fun extract(listing:Listing):String
@@ -69,55 +56,6 @@ class TavilyProvider(private val key:String):RetailerProvider {
     }
 }
 private fun JsonObject.string(key:String)=(get(key) as? JsonPrimitive)?.contentOrNull
-
-/** Conservative extraction: ambiguous facts are withheld, never invented by an LLM. */
-fun extractProduct(listing:Listing,text:String,request:Preferences):Product {
-    val issues=mutableListOf<String>()
-    val lines=text.lines().map {it.trim()}.filter {it.isNotBlank()}
-    val priceMatches=Regex("\\bAED\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\b",RegexOption.IGNORE_CASE).findAll(text).toList()
-    val prices=priceMatches.mapNotNull {it.groupValues[1].replace(",","").toDoubleOrNull()}.filter {it.isFinite() && it>=0}.distinct()
-    val price=prices.singleOrNull()
-    if(prices.size>1) issues.add("Conflicting AED prices; selected offer price unknown")
-    if(price==null && prices.isEmpty()) issues.add("No explicit AED price extracted")
-    val sizeLines=lines.filter {Regex("assembled|product dimensions|overall dimensions",RegexOption.IGNORE_CASE).containsMatchIn(it) &&
-        !Regex("packag|carton|shipping|box dimensions",RegexOption.IGNORE_CASE).containsMatchIn(it)}
-    val sizes=sizeLines.mapNotNull { line -> parseLabelledSize(line)?.let {SizeEvidence(it,line)} }.distinctBy {it.size}
-    val size=sizes.singleOrNull()
-    if(sizes.size>1) issues.add("Conflicting assembled dimensions; verify selected variant")
-    if(size==null) issues.add("Assembled dimensions missing or ambiguous; enter manually")
-    fun explicit(label:String):String? = lines.mapNotNull {Regex("^${Regex.escape(label)}\\s*[:：]\\s*(.{1,160})$",RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1)}.distinct().singleOrNull()
-    val variant=explicit("Model")?:explicit("Model number")
-    // Conservative feature evidence from explicit facts only. Review/marketing comfort claims are not verified.
-    val requested=(request.requiredFeatures+request.preferredFeatures+listOfNotNull(request.colour)).distinct()
-    val features=requested.map { feature ->
-        val evidence=when(feature.lowercase()) {
-            "armrests" -> lines.filter {Regex("^(?:armrests?|armrest type)\\s*:",RegexOption.IGNORE_CASE).containsMatchIn(it)}.distinct().singleOrNull()
-            "black","white","grey","blue","red" -> lines.filter {Regex("^(?:color|colour)\\s*:",RegexOption.IGNORE_CASE).containsMatchIn(it)}.distinct().singleOrNull()
-            else -> null
-        }
-        val state=if(evidence==null) EvidenceStatus.UNKNOWN else when {
-            feature=="armrests" && Regex("\\b(no|none|without)\\b",RegexOption.IGNORE_CASE).containsMatchIn(evidence) -> EvidenceStatus.UNSUPPORTED
-            feature=="armrests" && Regex("\\b(yes|fixed|adjustable|padded|flip.up)\\b",RegexOption.IGNORE_CASE).containsMatchIn(evidence) -> EvidenceStatus.SUPPORTED
-            feature!="armrests" && evidence.substringAfter(":").trim().equals(feature,true) -> EvidenceStatus.SUPPORTED
-            else -> EvidenceStatus.UNKNOWN
-        }
-        Feature(feature,state,evidence.orEmpty())
-    }
-    issues.add("Verify selected variant and current offer on retailer page. Listings are compared as alternatives, not identical products.")
-    return Product(listing.id,listing.retailer.label,listing.title,listing.url,listing.imageUrl,price,if(price!=null) "AED" else null,
-        Instant.now().toString(),variant,explicit("Sold by"),size,features,explicit("Delivery cost"),explicit("Availability"),issues,
-        (priceMatches.map {it.value}+sizeLines+features.map {it.source}+listOf(text.take(3500))).filter {it.isNotBlank()}.distinct().joinToString("\n").take(7000))
-}
-fun parseLabelledSize(text:String):Dimensions? {
-    if(Regex("packag|carton|shipping|box dimensions",RegexOption.IGNORE_CASE).containsMatchIn(text)) return null
-    fun value(label:String):Double? {
-        val all=Regex("\\b$label\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(cm|mm|m|inches|inch|in)\\b",RegexOption.IGNORE_CASE).findAll(text).toList()
-        if(all.size!=1) return null
-        return runCatching {metres(all[0].groupValues[1].toDouble(),all[0].groupValues[2])}.getOrNull()
-    }
-    val w=value("width")?:return null;val d=value("depth")?:return null;val h=value("height")?:return null
-    return Dimensions(w,d,h).takeIf {it.valid()}
-}
 /** Isolated store failures never discard successful store results. */
 suspend fun retrieveStores(provider:RetailerProvider,request:Preferences,onStore:(String,StoreResult)->Unit) = supervisorScope {
     Retailer.entries.map { store -> async {

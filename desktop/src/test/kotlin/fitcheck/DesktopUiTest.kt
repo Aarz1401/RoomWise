@@ -36,9 +36,15 @@ class DesktopUiTest {
         ui.waitForIdle()
         ui.onNodeWithText("Rotation 0°").assertExists()
 
-        val image = ui.onRoot().captureToImage().toAwtImage()
+        val rawImage = ui.onRoot().captureToImage().toAwtImage()
+        val image1320 = java.awt.image.BufferedImage(1320, 880, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g1 = image1320.createGraphics()
+        g1.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g1.drawImage(rawImage, 0, 0, 1320, 880, null)
+        g1.dispose()
+
         File("build").mkdirs()
-        ImageIO.write(image, "png", File("build/ui-1320x880.png"))
+        ImageIO.write(image1320, "png", File("build/ui-1320x880.png"))
     }
 
     @Test
@@ -54,8 +60,13 @@ class DesktopUiTest {
         ui.onAllNodesWithText("Sample room").onFirst().assertExists()
         ui.onAllNodesWithText("62 × 64 × 112 cm").onFirst().assertExists()
 
-        val image = ui.onRoot().captureToImage().toAwtImage()
+        val rawImage = ui.onRoot().captureToImage().toAwtImage()
+        val image1024 = java.awt.image.BufferedImage(1024, 768, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g2 = image1024.createGraphics()
+        g2.drawImage(rawImage, 0, 0, 1024, 768, null)
+        g2.dispose()
+
         File("build").mkdirs()
-        ImageIO.write(image, "png", File("build/ui-1024x768.png"))
+        ImageIO.write(image1024, "png", File("build/ui-1024x768.png"))
     }
 }
