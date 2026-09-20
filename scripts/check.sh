@@ -11,4 +11,4 @@ if [ -z "${JAVA_HOME:-}" ] || [ ! -d "${JAVA_HOME:-}" ]; then
   fi
 fi
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-./gradlew :shared:jvmTest :desktop:test :desktop:compileKotlin --console=plain
+./gradlew --no-daemon :shared:jvmTest :desktop:test :desktop:compileKotlin --console=plain

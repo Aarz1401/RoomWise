@@ -13,15 +13,49 @@ import javax.imageio.ImageIO
 
 class DesktopUiTest {
     @get:Rule val ui = createComposeRule()
-    @Test fun savedDemoRendersAndSelectsDimensionPreview() {
-        ui.setContent { RoomWiseApp() }
+
+    @Test
+    fun testRoomWiseStandardResolution() {
+        ui.setContent {
+            Box(Modifier.size(1320.dp, 880.dp)) {
+                RoomWiseApp()
+            }
+        }
         ui.onAllNodesWithText("Explore sample room").onFirst().performClick()
         ui.waitForIdle()
-        ui.onNodeWithText("SAMPLE ROOM").assertExists()
-        ui.onNodeWithText("W 0.62 m × D 0.64 m · H 1.12 m").assertExists()
+
+        ui.onAllNodesWithText("Sample room").onFirst().assertExists()
+        ui.onAllNodesWithText("62 × 64 × 112 cm").onFirst().assertExists()
+        ui.onNodeWithText("Fits captured geometry").assertExists()
+
+        ui.onNodeWithText("+90°").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("Rotation 90°").assertExists()
+
         ui.onNodeWithText("Reset").performClick()
-        ui.onNodeWithText("Dimension preview · not exact visual replica").assertExists()
+        ui.waitForIdle()
+        ui.onNodeWithText("Rotation 0°").assertExists()
+
         val image = ui.onRoot().captureToImage().toAwtImage()
-        File("build").mkdirs(); ImageIO.write(image, "png", File("build/ui-smoke.png"))
+        File("build").mkdirs()
+        ImageIO.write(image, "png", File("build/ui-1320x880.png"))
+    }
+
+    @Test
+    fun testRoomWiseCompactResolution() {
+        ui.setContent {
+            Box(Modifier.size(1024.dp, 768.dp)) {
+                RoomWiseApp()
+            }
+        }
+        ui.onAllNodesWithText("Explore sample room").onFirst().performClick()
+        ui.waitForIdle()
+
+        ui.onAllNodesWithText("Sample room").onFirst().assertExists()
+        ui.onAllNodesWithText("62 × 64 × 112 cm").onFirst().assertExists()
+
+        val image = ui.onRoot().captureToImage().toAwtImage()
+        File("build").mkdirs()
+        ImageIO.write(image, "png", File("build/ui-1024x768.png"))
     }
 }

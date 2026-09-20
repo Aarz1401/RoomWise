@@ -3,7 +3,6 @@ package fitcheck
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,21 +25,20 @@ import java.net.URI
 import java.io.File
 import kotlin.math.*
 
-// RoomWise Design System Tokens
-private val WarmBg = Color(0xFFF9FAF6)
+// Coherent, restrained design palette
+private val NeutralCanvas = Color(0xFFF7F7F5)
 private val SurfaceWhite = Color(0xFFFFFFFF)
-private val SageSurface = Color(0xFFEFF4EE)
-private val SageBorder = Color(0xFFD6E2D8)
-private val Forest = Color(0xFF1B3B2B)
-private val ForestDark = Color(0xFF12261C)
-private val ForestLight = Color(0xFF2B5C43)
-private val TextPrimary = Color(0xFF14241B)
-private val TextMuted = Color(0xFF5A6F62)
-private val AmberWarning = Color(0xFFC06D20)
-private val AmberBg = Color(0xFFFDF6EE)
-private val OpeningGold = Color(0xFFD49A3D)
-private val ObjectGrey = Color(0xFFBAC7C3)
-private val ObjectGreyBorder = Color(0xFFA1B3AE)
+private val SageSurface = Color(0xFFF0F3F0)
+private val SageBorder = Color(0xFFDCE3DD)
+private val Forest = Color(0xFF244A36)
+private val ForestDark = Color(0xFF162E22)
+private val TextPrimary = Color(0xFF18221C)
+private val TextMuted = Color(0xFF5E6E64)
+private val Amber = Color(0xFFBA6820)
+private val AmberBg = Color(0xFFFDF7F0)
+private val OpeningGold = Color(0xFFCFA043)
+private val ObjectGrey = Color(0xFFBAC5BF)
+private val ObjectGreyBorder = Color(0xFFA3B0A9)
 
 fun fmt(d: Double) = "%.2f".format(d)
 
@@ -50,27 +48,43 @@ fun requirementFailures(p: Product, r: Preferences): Int =
     } + (if (r.maxWidth != null && (p.previewSize()?.width ?: Double.MAX_VALUE) > r.maxWidth!!) 1 else 0) +
         (if (r.maxDepth != null && (p.previewSize()?.depth ?: Double.MAX_VALUE) > r.maxDepth!!) 1 else 0)
 
+fun featureLabel(status: EvidenceStatus): String = when (status) {
+    EvidenceStatus.SUPPORTED -> "Listed"
+    EvidenceStatus.UNSUPPORTED -> "Not listed"
+    EvidenceStatus.UNKNOWN -> "Not verified"
+}
+
 @Composable
 fun FitCheck() = RoomWiseApp()
 
 @Composable
 fun RoomWiseApp() {
+    val config = remember { RuntimeConfig() }
     var room by remember { mutableStateOf<Room?>(null) }
     var products by remember { mutableStateOf(emptyList<Product>()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var pose by remember { mutableStateOf(Pose(2.5, 2.0)) }
-    var prompt by remember { mutableStateOf("Find a black office chair with armrests under AED 400.") }
+    var prompt by remember { mutableStateOf("Black office chair with armrests under AED 400") }
     var request by remember { mutableStateOf(Preferences()) }
-    var status by remember { mutableStateOf("Scan your room on iPhone, or explore the sample room.") }
-    var saved by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("Import a room scan, or explore the sample room.") }
+
+    // Initialize sample mode based on whether live credentials exist
+    var saved by remember {
+        mutableStateOf(config.provider == "fixture" || config.llmKey.isBlank() || config.tavilyKey.isBlank())
+    }
+
     var stores by remember { mutableStateOf(emptyMap<String, String>()) }
     val activity = remember { mutableStateListOf<String>() }
     var showActivity by remember { mutableStateOf(false) }
+    var showFitDetails by remember { mutableStateOf(false) }
+
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
+    var isSearching by remember { mutableStateOf(false) }
+
     var manualFor by remember { mutableStateOf<Product?>(null) }
     var settings by remember { mutableStateOf(false) }
-    val config = remember { RuntimeConfig() }
+
     val selected = products.find { it.id == selectedId }
     val dimensions = selected?.previewSize()
 
@@ -93,144 +107,124 @@ fun RoomWiseApp() {
                 require(f.length() <= 5_000_000)
                 room = decodeRoom(f.readText())
                 reset()
-                status = "Room imported · ${room!!.objects.size} recognized objects"
+                status = "Scan loaded: ${room!!.name} (${room!!.objects.size} recognized objects)"
                 log("Imported room scan: ${room!!.name}")
             } catch (_: Exception) {
-                status = "Import rejected: invalid room JSON. Previous room unchanged."
+                status = "Import failed: invalid room scan file."
             }
             dispose()
         }
     }
 
     fun loadSampleRoom() {
+        saved = true
         room = demoRoom()
         products = demoProducts()
-        saved = true
         request = parseFixtureRequest(prompt)
-        selectedId = products.first().id
+        selectedId = products.firstOrNull()?.id
         reset()
-        stores = mapOf("Amazon UAE" to "Saved fixture", "Noon UAE" to "Saved fixture", "Temu" to "Saved fixture")
-        status = "Sample room loaded · 3 synthetic chair fixtures"
-        log("Loaded sample room and 3 synthetic product fixtures")
+        stores = mapOf("Amazon UAE" to "Sample fixture", "Noon UAE" to "Sample fixture", "Temu" to "Sample fixture")
+        status = "Sample room loaded · 3 sample chairs"
+        log("Loaded sample room and fixtures")
     }
 
     MaterialTheme(
         colorScheme = lightColorScheme(
             primary = Forest,
             onPrimary = Color.White,
-            background = WarmBg,
+            background = NeutralCanvas,
             surface = SurfaceWhite,
             onSurface = TextPrimary,
             surfaceVariant = SageSurface,
             outline = SageBorder
         )
     ) {
-        Surface(Modifier.fillMaxSize(), color = WarmBg) {
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Surface(Modifier.fillMaxSize(), color = NeutralCanvas) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
                 // ── HEADER ──
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Typographic Brand Mark
-                    Box(
-                        Modifier.size(36.dp).background(Forest, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("rw", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                    }
-                    Column {
-                        Text("RoomWise", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Forest)
-                        Text("Find it. Compare it. See it in your space.", color = TextMuted, fontSize = 12.sp)
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    // Workflow Indicator
-                    Row(
-                        Modifier.background(SageSurface, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("1. Your room", fontSize = 12.sp, fontWeight = if (room != null) FontWeight.Bold else FontWeight.Normal, color = if (room != null) Forest else TextMuted)
-                        Text("→", fontSize = 12.sp, color = TextMuted)
-                        Text("2. Discover", fontSize = 12.sp, fontWeight = if (products.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, color = if (products.isNotEmpty()) Forest else TextMuted)
-                        Text("→", fontSize = 12.sp, color = TextMuted)
-                        Text("3. Preview", fontSize = 12.sp, fontWeight = if (selectedId != null) FontWeight.Bold else FontWeight.Normal, color = if (selectedId != null) Forest else TextMuted)
-                    }
-
-                    // Top Action Buttons
-                    OutlinedButton(
-                        onClick = { settings = true },
-                        enabled = job?.isActive != true,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Forest)
-                    ) {
-                        Text("Connections")
-                    }
-
-                    if (room != null) {
-                        OutlinedButton(
-                            onClick = { importRoomFile() },
-                            enabled = job?.isActive != true,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("Replace scan")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("RoomWise", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Forest)
+                        if (room != null) {
+                            Text("—", color = TextMuted, fontSize = 14.sp)
+                            Text(room!!.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            if (room!!.savedDemo) {
+                                Box(Modifier.background(SageSurface, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Text("Sample room", fontSize = 11.sp, color = TextMuted)
+                                }
+                            }
                         }
-                    } else {
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { importRoomFile() },
-                            enabled = job?.isActive != true,
-                            shape = RoundedCornerShape(8.dp)
+                            onClick = { settings = true },
+                            enabled = !isSearching,
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Import iPhone scan")
+                            Text("Connections", fontSize = 12.sp, color = Forest)
                         }
-                        Button(
-                            onClick = { loadSampleRoom() },
-                            enabled = job?.isActive != true,
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Forest)
-                        ) {
-                            Text("Explore sample room")
+
+                        if (room != null) {
+                            OutlinedButton(
+                                onClick = { importRoomFile() },
+                                enabled = !isSearching,
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Replace scan", fontSize = 12.sp, color = TextPrimary)
+                            }
+                            TextButton(
+                                onClick = { loadSampleRoom() },
+                                enabled = !isSearching,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text("Sample room", fontSize = 12.sp, color = TextMuted)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { importRoomFile() },
+                                enabled = !isSearching,
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Import scan", fontSize = 12.sp, color = TextPrimary)
+                            }
+                            Button(
+                                onClick = { loadSampleRoom() },
+                                enabled = !isSearching,
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Forest),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Explore sample room", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
 
                 // ── MAIN TWO-COLUMN WORKSPACE ──
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.weight(1f)) {
 
-                    // ── LEFT: ROOM PREVIEW PANEL (~60%) ──
-                    Column(Modifier.weight(1.4f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // ── LEFT: ROOM WORKSPACE (~60%) ──
+                    Column(Modifier.weight(1.4f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Card(
                             Modifier.weight(1f).fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
                             border = BorderStroke(1.dp, SageBorder)
                         ) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                // Room title & scan badge
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column {
-                                        Text("YOUR ROOM · TOP VIEW (METRES)", fontWeight = FontWeight.Bold, color = TextMuted, fontSize = 11.sp, letterSpacing = 0.8.sp)
-                                        Text(room?.name ?: "No room loaded yet", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                                    }
-                                    if (room?.savedDemo == true) {
-                                        Box(Modifier.background(SageSurface, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                            Text("SAMPLE ROOM", color = Forest, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    } else if (room != null) {
-                                        Box(Modifier.background(Forest, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                            Text("IPHONE SCAN", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-
-                                // Floor plan canvas or empty state
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (room != null) {
                                     RoomCanvas(room!!, dimensions, pose, { pose = it }, Modifier.weight(1f).fillMaxWidth())
-                                    // Compact Legend
+
+                                    // Compact Legend & Scale
                                     Row(
                                         Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -238,40 +232,40 @@ fun RoomWiseApp() {
                                     ) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Box(Modifier.size(10.dp).background(ObjectGrey, RoundedCornerShape(2.dp)))
+                                                Box(Modifier.size(9.dp).background(ObjectGrey, RoundedCornerShape(2.dp)))
                                                 Text("Existing furniture", fontSize = 11.sp, color = TextMuted)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Box(Modifier.size(10.dp).border(1.5.dp, Forest, RoundedCornerShape(2.dp)))
-                                                Text("Candidate chair", fontSize = 11.sp, color = TextMuted)
+                                                Box(Modifier.size(9.dp).border(1.5.dp, Forest, RoundedCornerShape(2.dp)))
+                                                Text("Selected chair", fontSize = 11.sp, color = TextMuted)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Box(Modifier.width(12.dp).height(3.dp).background(OpeningGold))
+                                                Box(Modifier.width(10.dp).height(2.5.dp).background(OpeningGold))
                                                 Text("Openings", fontSize = 11.sp, color = TextMuted)
                                             }
                                         }
-                                        Text("Dimension preview · not exact visual replica", fontSize = 11.sp, color = TextMuted)
+                                        Text("Top view · Metres", fontSize = 11.sp, color = TextMuted)
                                     }
                                 } else {
                                     Box(
-                                        Modifier.weight(1f).fillMaxWidth().background(SageSurface, RoundedCornerShape(12.dp)).padding(32.dp),
+                                        Modifier.weight(1f).fillMaxWidth().background(SageSurface, RoundedCornerShape(8.dp)).padding(28.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                            Text("Scan your room on iPhone, AirDrop the exported file, and import it here.", color = TextMuted, fontSize = 15.sp)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text("Scan on your iPhone, then share the room file to this Mac.", color = TextMuted, fontSize = 14.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 Button(
                                                     onClick = { importRoomFile() },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(6.dp),
                                                     colors = ButtonDefaults.buttonColors(containerColor = Forest)
                                                 ) {
-                                                    Text("Import iPhone scan")
+                                                    Text("Import a room scan", fontSize = 13.sp)
                                                 }
                                                 OutlinedButton(
                                                     onClick = { loadSampleRoom() },
-                                                    shape = RoundedCornerShape(8.dp)
+                                                    shape = RoundedCornerShape(6.dp)
                                                 ) {
-                                                    Text("Explore sample room")
+                                                    Text("Explore sample room", fontSize = 13.sp)
                                                 }
                                             }
                                         }
@@ -280,82 +274,110 @@ fun RoomWiseApp() {
                             }
                         }
 
-                        // Selected product preview controls
+                        // Selected product controls (compact)
                         Card(
                             Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
                             border = BorderStroke(1.dp, SageBorder)
                         ) {
-                            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (selected != null && room != null) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(selected.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                                        selected.dimensions?.origin?.let {
-                                            Box(Modifier.background(SageSurface, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                                                Text(it, fontSize = 11.sp, color = Forest, fontWeight = FontWeight.Medium)
-                                            }
+                                        Text(selected.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                        if (dimensions != null) {
+                                            val wCm = (dimensions.width * 100).roundToInt()
+                                            val dCm = (dimensions.depth * 100).roundToInt()
+                                            val hCm = (dimensions.height * 100).roundToInt()
+                                            Text("$wCm × $dCm × $hCm cm", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
                                         }
                                     }
 
                                     if (dimensions != null) {
-                                        Text("W ${fmt(dimensions.width)} m × D ${fmt(dimensions.depth)} m · H ${fmt(dimensions.height)} m", fontSize = 13.sp, color = TextPrimary)
-
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Text("Rotation ${(pose.yaw * 180 / PI).roundToInt()}°", modifier = Modifier.width(95.dp), fontSize = 13.sp)
+                                            Text("Rotation ${(pose.yaw * 180 / PI).roundToInt()}°", modifier = Modifier.width(85.dp), fontSize = 12.sp)
                                             Slider(
                                                 value = ((pose.yaw * 180 / PI).toFloat() + 360) % 360,
                                                 onValueChange = { pose = pose.copy(yaw = it * PI / 180) },
                                                 valueRange = 0f..359f,
                                                 modifier = Modifier.weight(1f),
-                                                colors = SliderDefaults.colors(thumbColor = Forest, activeTrackColor = Forest)
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = Forest,
+                                                    activeTrackColor = Forest,
+                                                    inactiveTrackColor = SageBorder
+                                                )
                                             )
                                             OutlinedButton(
                                                 onClick = {
                                                     val deg = (((pose.yaw * 180 / PI).roundToInt() + 90) % 360).toDouble()
                                                     pose = pose.copy(yaw = deg * PI / 180)
                                                 },
-                                                shape = RoundedCornerShape(8.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                             ) {
-                                                Text("+90°", fontSize = 12.sp)
+                                                Text("+90°", fontSize = 12.sp, color = TextPrimary)
                                             }
                                             TextButton(
                                                 onClick = { reset(); log("Reset chair placement") },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                                             ) {
-                                                Text("Reset", fontSize = 12.sp)
+                                                Text("Reset", fontSize = 12.sp, color = TextMuted)
                                             }
                                         }
 
                                         val check = checkPlacement(room!!, dimensions, pose)
-                                        Box(
+                                        val conciseStatus = when {
+                                            !check.complete -> "Boundary not verified"
+                                            check.boundary != "Inside scanned boundary" -> "Outside scanned boundary"
+                                            check.collisions.isNotEmpty() -> "Overlaps ${check.collisions.joinToString()}"
+                                            check.fits -> "Fits captured geometry"
+                                            else -> "Fit not confirmed"
+                                        }
+
+                                        Row(
                                             Modifier.fillMaxWidth().background(
-                                                if (check.fits) Forest.copy(alpha = 0.08f) else AmberBg,
-                                                RoundedCornerShape(8.dp)
-                                            ).padding(horizontal = 12.dp, vertical = 8.dp)
+                                                if (check.fits) SageSurface else AmberBg,
+                                                RoundedCornerShape(6.dp)
+                                            ).padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                check.explanation(),
-                                                color = if (check.fits) Forest else AmberWarning,
+                                                conciseStatus,
+                                                color = if (check.fits) Forest else Amber,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium
                                             )
+                                            TextButton(
+                                                onClick = { showFitDetails = !showFitDetails },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(if (showFitDetails) "Hide details" else "Details", fontSize = 11.sp, color = TextMuted)
+                                            }
+                                        }
+
+                                        if (showFitDetails) {
+                                            Text(
+                                                check.explanation(),
+                                                fontSize = 11.sp,
+                                                color = TextMuted,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
                                         }
                                     } else {
-                                        Text("Assembled dimensions missing — click 'Add size & preview' on the card.", color = TextMuted, fontSize = 13.sp)
+                                        Text("Dimensions unavailable. Add them to preview this chair.", color = TextMuted, fontSize = 12.sp)
                                     }
                                 } else {
-                                    Text("Select a chair from the shopping panel to preview its dimensions in your room.", color = TextMuted, fontSize = 13.sp)
+                                    Text("Select a chair from the shortlist to preview its dimensions in your room.", color = TextMuted, fontSize = 12.sp)
                                 }
                             }
                         }
                     }
 
-                    // ── RIGHT: SHOPPING & DISCOVERY PANEL (~40%) ──
-                    Column(Modifier.weight(1.0f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("What would make this space yours?", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Forest)
-                        Text("Search Amazon UAE, Noon UAE, and Temu with real dimensions.", color = TextMuted, fontSize = 12.sp)
+                    // ── RIGHT: SHOPPING SIDEBAR (~40%) ──
+                    Column(Modifier.weight(1.0f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Find furniture", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Forest)
+                        Text("Describe the chair you’re looking for.", color = TextMuted, fontSize = 12.sp)
 
                         OutlinedTextField(
                             value = prompt,
@@ -363,38 +385,60 @@ fun RoomWiseApp() {
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
                             maxLines = 3,
-                            shape = RoundedCornerShape(12.dp),
-                            placeholder = { Text("e.g., Find a black office chair with armrests under AED 400.") }
+                            shape = RoundedCornerShape(8.dp),
+                            placeholder = { Text("e.g. Black office chair with armrests under AED 400") }
                         )
 
-                        // Mode toggle & search button
+                        // Mode toggle & search action
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Switch(
                                 checked = saved,
                                 onCheckedChange = { saved = it },
-                                enabled = job?.isActive != true,
-                                colors = SwitchDefaults.colors(checkedThumbColor = Forest, checkedTrackColor = SageSurface)
+                                enabled = !isSearching,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Forest,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = SageBorder
+                                )
                             )
                             Text(
-                                if (saved) "Sample mode (fixtures)" else "Live search",
+                                if (saved) "Sample mode" else "Live search",
                                 modifier = Modifier.weight(1f),
-                                color = Forest,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                                color = TextPrimary,
+                                fontSize = 12.sp
                             )
-                            if (job?.isActive == true) {
-                                TextButton(onClick = { job?.cancel(); status = "Cancelled. Completed results remain visible." }) {
-                                    Text("Cancel", color = AmberWarning)
+                            if (isSearching) {
+                                TextButton(
+                                    onClick = {
+                                        job?.cancel()
+                                        status = "Search cancelled. Previous results preserved."
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Cancel", color = Amber, fontSize = 12.sp)
                                 }
                             }
                             Button(
-                                enabled = room != null && job?.isActive != true,
+                                enabled = room != null && !isSearching,
                                 onClick = {
+                                    if (!saved) {
+                                        val hasKeys = config.tavilyKey.isNotBlank() &&
+                                            (config.provider == "fixture" || config.llmKey.isNotBlank())
+                                        if (!hasKeys) {
+                                            settings = true
+                                            status = "Live search requires a Tavily key and LLM key. Enter them in Connections, or use sample mode."
+                                            return@Button
+                                        }
+                                    }
+
                                     products = emptyList()
                                     selectedId = null
                                     stores = emptyMap()
                                     activity.clear()
+
                                     job = scope.launch {
+                                        isSearching = true
                                         try {
                                             val service = ShoppingSession(
                                                 room!!, saved, config, ::log,
@@ -405,40 +449,48 @@ fun RoomWiseApp() {
                                                 onPreview = { id, p -> selectedId = id; pose = p }
                                             )
                                             request = service.run(prompt)
-                                            status = "Compared ${products.size} candidates. Unknown facts remain unknown."
+                                            status = "Found ${products.size} candidates across retailers."
                                         } catch (e: CancellationException) {
+                                            status = "Search cancelled. Previous results preserved."
                                             throw e
                                         } catch (_: Exception) {
-                                            status = "Connection or request failed. Check Connections dialog; completed results are preserved."
-                                            log("Request failed (credential-safe error)")
+                                            status = "Search failed. Check Connections or try sample mode."
+                                            log("Search error")
+                                        } finally {
+                                            isSearching = false
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Forest)
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Forest),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                             ) {
-                                Text(if (job?.isActive == true) "Searching…" else "Find my chair")
+                                Text(if (isSearching) "Searching…" else "Search", fontSize = 13.sp)
                             }
                         }
 
-                        // Store status indicators
-                        if (stores.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                stores.forEach { (store, stat) ->
-                                    Box(Modifier.background(SageSurface, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) {
-                                        Text("$store: $stat", fontSize = 10.sp, color = Forest, fontWeight = FontWeight.Medium)
+                        // Three equal-width retailer status cells
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Amazon UAE", "Noon UAE", "Temu").forEach { storeName ->
+                                val storeStatus = stores[storeName] ?: if (saved) "Ready (sample)" else "Ready"
+                                Box(
+                                    Modifier.weight(1f).background(SageSurface, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(storeName, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                        Text(storeStatus, fontSize = 9.sp, color = TextMuted, maxLines = 1)
                                     }
                                 }
                             }
                         }
 
-                        // Status message
-                        Text(status, fontSize = 12.sp, color = TextMuted)
+                        Text(status, fontSize = 11.sp, color = TextMuted, maxLines = 1)
 
-                        // Products list
+                        // Scrollable shortlist of products
                         Column(
                             Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val ranked = products.sortedWith(
                                 compareBy<Product> { requirementFailures(it, request) }
@@ -449,41 +501,45 @@ fun RoomWiseApp() {
                             val lowest = products.filter { it.currency == request.currency && it.price != null }.minOfOrNull { it.price!! }
 
                             ranked.forEach { p ->
+                                val isLowestSatisfying = lowest != null && p.price == lowest &&
+                                    requirementFailures(p, request) == 0 &&
+                                    budgetStatus(p, request) == EvidenceStatus.SUPPORTED
+
                                 ProductCard(
                                     p = p,
                                     selected = p.id == selectedId,
                                     r = request,
-                                    lowest = p.price != null && p.price == lowest,
+                                    isLowest = isLowestSatisfying,
                                     select = {
                                         selectedId = p.id
-                                        log("Preview selected: ${p.title.take(60)}")
-                                        if (p.previewSize() == null) manualFor = p else log("Checked footprint against current room")
+                                        log("Selected: ${p.title.take(50)}")
+                                        if (p.previewSize() == null) manualFor = p else log("Checked placement in room")
                                     },
                                     manual = { manualFor = p }
                                 )
                             }
                         }
 
-                        // Collapsible Activity panel
+                        // Collapsible Search Details panel
                         Card(
                             Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(8.dp),
                             colors = CardDefaults.cardColors(containerColor = SageSurface)
                         ) {
-                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(8.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth().clickable { showActivity = !showActivity },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("ACTIVITY & TOOL CALLS (${activity.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Forest)
-                                    Text(if (showActivity) "▲ Hide" else "▼ Show", fontSize = 11.sp, color = TextMuted)
+                                    Text("Search details (${activity.size})", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                                    Text(if (showActivity) "▲" else "▼", fontSize = 10.sp, color = TextMuted)
                                 }
                                 if (showActivity) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Column(Modifier.heightIn(max = 110.dp).verticalScroll(rememberScrollState())) {
-                                        activity.takeLast(10).forEach { Text("• $it", fontSize = 11.sp, color = TextPrimary) }
-                                        if (activity.isEmpty()) Text("Ready", fontSize = 11.sp, color = TextMuted)
+                                    Spacer(Modifier.height(4.dp))
+                                    Column(Modifier.heightIn(max = 90.dp).verticalScroll(rememberScrollState())) {
+                                        activity.takeLast(8).forEach { Text("• $it", fontSize = 10.sp, color = TextPrimary) }
+                                        if (activity.isEmpty()) Text("No recent operations", fontSize = 10.sp, color = TextMuted)
                                     }
                                 }
                             }
@@ -499,10 +555,13 @@ fun RoomWiseApp() {
                 products = products.map { if (it.id == p.id) it.copy(dimensions = SizeEvidence(d, source, "user-provided")) else it }
                 selectedId = p.id
                 manualFor = null
-                log("Applied user-provided assembled dimensions")
+                log("Applied user-entered dimensions")
             }
         }
-        if (settings) ConnectionDialog(config) { settings = false }
+
+        if (settings) {
+            ConnectionDialog(config) { settings = false }
+        }
     }
 }
 
@@ -511,7 +570,7 @@ fun ProductCard(
     p: Product,
     selected: Boolean,
     r: Preferences,
-    lowest: Boolean,
+    isLowest: Boolean,
     select: () -> Unit,
     manual: () -> Unit
 ) {
@@ -519,97 +578,108 @@ fun ProductCard(
         Modifier.fillMaxWidth().border(
             if (selected) 2.dp else 1.dp,
             if (selected) Forest else SageBorder,
-            RoundedCornerShape(14.dp)
+            RoundedCornerShape(8.dp)
         ),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceWhite)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(p.retailer.uppercase(), fontSize = 11.sp, color = Forest, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
-                Box(Modifier.background(if (p.savedDemo) SageSurface else Forest.copy(alpha = 0.1f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                    Text(if (p.savedDemo) "SAMPLE FIXTURE" else "LIVE RETRIEVED", fontSize = 10.sp, color = Forest, fontWeight = FontWeight.Bold)
+                Text(p.retailer, fontSize = 11.sp, color = Forest, fontWeight = FontWeight.Bold)
+                if (p.savedDemo) {
+                    Text("Sample fixture", fontSize = 10.sp, color = TextMuted)
                 }
             }
 
-            Text(p.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(p.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(p.price?.let { "${p.currency ?: "AED"} ${fmt(it)}" } ?: "Price unknown", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Forest)
-                if (lowest) {
-                    Text("Lowest observed price", fontSize = 11.sp, color = ForestLight, fontWeight = FontWeight.Medium)
+                val priceVal = p.price
+                val priceText = if (priceVal != null && p.currency != null) "${p.currency} ${fmt(priceVal)}"
+                                else if (priceVal != null) "Price: ${fmt(priceVal)}"
+                                else "Price unavailable"
+                Text(priceText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Forest)
+
+                if (isLowest) {
+                    Text("Lowest price in these results", fontSize = 10.sp, color = Forest, fontWeight = FontWeight.Medium)
                 }
             }
 
             val d = p.previewSize()
-            val dimOrigin = p.dimensions?.origin ?: "listing"
-            Text(
-                d?.let { "W ${fmt(it.width)} × D ${fmt(it.depth)} × H ${fmt(it.height)} m · $dimOrigin" }
-                    ?: "Assembled dimensions missing",
-                fontSize = 12.sp,
-                color = if (d != null) TextPrimary else AmberWarning,
-                fontWeight = if (d != null) FontWeight.Normal else FontWeight.Medium
-            )
-
-            // Features evidence line
-            val reqFeatures = (r.requiredFeatures + r.preferredFeatures + listOfNotNull(r.colour)).distinct()
-            if (reqFeatures.isNotEmpty()) {
-                Text(
-                    reqFeatures.joinToString(" · ") { name ->
-                        val f = p.features.find { it.name.equals(name, true) }
-                        "$name: ${f?.status ?: EvidenceStatus.UNKNOWN}"
-                    },
-                    fontSize = 11.sp,
-                    color = TextMuted
-                )
+            if (d != null) {
+                val wCm = (d.width * 100).roundToInt()
+                val dCm = (d.depth * 100).roundToInt()
+                val hCm = (d.height * 100).roundToInt()
+                Text("$wCm × $dCm × $hCm cm", fontSize = 12.sp, color = TextPrimary)
+            } else {
+                Text("Dimensions unavailable", fontSize = 12.sp, color = Amber)
             }
 
-            var evidence by remember(p.id) { mutableStateOf(false) }
+            // Plain-language features
+            val reqFeatures = (r.requiredFeatures + r.preferredFeatures + listOfNotNull(r.colour)).distinct()
+            if (reqFeatures.isNotEmpty()) {
+                val featuresSummary = reqFeatures.joinToString(" · ") { name ->
+                    val f = p.features.find { it.name.equals(name, true) }
+                    val label = f?.let { featureLabel(it.status) } ?: "Not verified"
+                    "$name: $label"
+                }
+                Text(featuresSummary, fontSize = 11.sp, color = TextMuted)
+            }
+
+            var detailsOpen by remember(p.id) { mutableStateOf(false) }
 
             // Action Buttons
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Button(
                     onClick = select,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Forest),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text(if (d == null) "Add size & preview" else "Preview in room", fontSize = 12.sp)
+                    Text(if (d == null) "Add dimensions" else "Preview in room", fontSize = 11.sp)
                 }
+
                 if (d != null) {
                     OutlinedButton(
                         onClick = manual,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text("Edit size", fontSize = 12.sp)
+                        Text("Edit", fontSize = 11.sp, color = TextPrimary)
                     }
                 }
+
                 TextButton(
-                    onClick = { evidence = !evidence },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    onClick = { detailsOpen = !detailsOpen },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Text(if (evidence) "Details ▲" else "Details ▼", fontSize = 12.sp, color = TextMuted)
+                    Text(if (detailsOpen) "Hide" else "Details", fontSize = 11.sp, color = TextMuted)
                 }
+
+                Spacer(Modifier.weight(1f))
+
                 if (!p.savedDemo) {
                     TextButton(
                         onClick = { runCatching { Desktop.getDesktop().browse(URI(p.url)) } },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Store ↗", fontSize = 12.sp, color = Forest)
+                        Text("Store ↗", fontSize = 11.sp, color = Forest)
                     }
                 }
             }
 
-            if (evidence) {
-                Column(Modifier.background(SageSurface, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Model/Variant: ${p.variant ?: "unknown"} · Seller: ${p.seller ?: "unknown"}", fontSize = 11.sp, color = TextMuted)
-                    Text("Delivery: ${p.delivery ?: "unknown"} · Availability: ${p.availability ?: "unknown"}", fontSize = 11.sp, color = TextMuted)
-                    if (p.issues.isNotEmpty()) Text(p.issues.joinToString(" · "), fontSize = 11.sp, color = AmberWarning)
-                    Text("Retrieved: ${p.retrievedAt}", fontSize = 10.sp, color = TextMuted)
-                    Text("URL: ${p.url}", fontSize = 10.sp, color = TextMuted)
+            if (detailsOpen) {
+                Column(Modifier.background(SageSurface, RoundedCornerShape(6.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Model: ${p.variant ?: "Unknown"} · Seller: ${p.seller ?: "Unknown"}", fontSize = 10.sp, color = TextMuted)
+                    if (p.delivery != null) Text("Delivery: ${p.delivery}", fontSize = 10.sp, color = TextMuted)
+                    if (p.issues.isNotEmpty()) Text(p.issues.joinToString(" · "), fontSize = 10.sp, color = Amber)
+                    Text("Retrieved: ${p.retrievedAt}", fontSize = 9.sp, color = TextMuted)
                     val dimSource = p.dimensions?.source
-                    if (!dimSource.isNullOrBlank()) Text("Size source: $dimSource", fontSize = 10.sp, color = TextMuted)
+                    if (!dimSource.isNullOrBlank()) Text("Dimensions source: $dimSource", fontSize = 9.sp, color = TextMuted)
                 }
             }
         }
@@ -630,7 +700,7 @@ fun RoomCanvas(room: Room, d: Dimensions?, pose: Pose, change: (Pose) -> Unit, m
     var dragging by remember { mutableStateOf(false) }
 
     Canvas(
-        modifier.background(SageSurface, RoundedCornerShape(12.dp)).pointerInput(room, d) {
+        modifier.background(SageSurface, RoundedCornerShape(8.dp)).pointerInput(room, d) {
             detectDragGestures(
                 onDragStart = { offset ->
                     dragging = d != null && inside(Point((offset.x - origin.x) / scale + minX, (offset.y - origin.y) / scale + minZ), footprint(d, latestPose))
@@ -644,7 +714,7 @@ fun RoomCanvas(room: Room, d: Dimensions?, pose: Pose, change: (Pose) -> Unit, m
             }
         }
     ) {
-        scale = min(size.width / (maxX - minX).toFloat(), (size.height - 30).coerceAtLeast(1f) / (maxZ - minZ).toFloat())
+        scale = min(size.width / (maxX - minX).toFloat(), (size.height - 24).coerceAtLeast(1f) / (maxZ - minZ).toFloat())
         origin = Offset(((size.width - (maxX - minX) * scale) / 2).toFloat(), 0f)
 
         fun pt(p: Point) = origin + Offset(((p.x - minX) * scale).toFloat(), ((p.z - minZ) * scale).toFloat())
@@ -657,48 +727,51 @@ fun RoomCanvas(room: Room, d: Dimensions?, pose: Pose, change: (Pose) -> Unit, m
         }
 
         // Background Grid (0.5m)
-        for (x in floor(minX * 2).toInt()..ceil(maxX * 2).toInt()) drawLine(Color(0xFFDEE6DF), pt(Point(x / 2.0, minZ)), pt(Point(x / 2.0, maxZ)), 1f)
-        for (z in floor(minZ * 2).toInt()..ceil(maxZ * 2).toInt()) drawLine(Color(0xFFDEE6DF), pt(Point(minX, z / 2.0)), pt(Point(maxX, z / 2.0)), 1f)
+        for (x in floor(minX * 2).toInt()..ceil(maxX * 2).toInt()) drawLine(Color(0xFFE2E8E3), pt(Point(x / 2.0, minZ)), pt(Point(x / 2.0, maxZ)), 1f)
+        for (z in floor(minZ * 2).toInt()..ceil(maxZ * 2).toInt()) drawLine(Color(0xFFE2E8E3), pt(Point(minX, z / 2.0)), pt(Point(maxX, z / 2.0)), 1f)
 
         // Walls
         room.walls.forEach {
             val e = wallEnds(it)
-            drawLine(ForestDark, pt(e[0]), pt(e[1]), 5f)
+            drawLine(ForestDark, pt(e[0]), pt(e[1]), 4.5f)
         }
 
         // Openings (doors/windows)
         room.openings.forEach {
             val e = wallEnds(it)
-            drawLine(OpeningGold, pt(e[0]), pt(e[1]), 6f)
+            drawLine(OpeningGold, pt(e[0]), pt(e[1]), 5f)
         }
 
         // Recognized Furniture Objects
         room.objects.forEach {
             val p = path(footprint(it.dimensions, it.pose))
             drawPath(p, ObjectGrey)
-            drawPath(p, ObjectGreyBorder, style = Stroke(1.5f))
+            drawPath(p, ObjectGreyBorder, style = Stroke(1.2f))
         }
 
         fun label(text: String, x: Float, y: Float) {
-            drawText(textMeasurer, text, topLeft = Offset(x, y), style = TextStyle(color = Forest, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+            drawText(textMeasurer, text, topLeft = Offset(x, y), style = TextStyle(color = Forest, fontSize = 11.sp, fontWeight = FontWeight.Normal))
         }
 
-        // Candidate Preview Chair
+        // Selected Candidate Preview Chair
         if (d != null) {
             val p = path(footprint(d, pose))
             drawPath(p, Forest.copy(alpha = .18f))
-            drawPath(p, Forest, style = Stroke(3.5f))
+            drawPath(p, Forest, style = Stroke(3f))
 
-            // Orientation line
+            // Direction arrow line
             val centre = pt(Point(pose.x, pose.z))
             val end = pt(Point(pose.x + cos(pose.yaw) * d.width / 2, pose.z + sin(pose.yaw) * d.width / 2))
-            drawLine(Forest, centre, end, 2.5f)
-            label("W ${fmt(d.width)}m  D ${fmt(d.depth)}m", centre.x - 55, centre.y - 22)
+            drawLine(Forest, centre, end, 2f)
+
+            val wCm = (d.width * 100).roundToInt()
+            val dCm = (d.depth * 100).roundToInt()
+            label("$wCm × $dCm cm", centre.x - 40, centre.y - 20)
         }
 
         // Scale bar
-        drawLine(Forest, Offset(16f, size.height - 18), Offset(16f + scale, size.height - 18), 3f)
-        label("1 m · grid 0.5 m", 16f, size.height - 30)
+        drawLine(Forest, Offset(14f, size.height - 14), Offset(14f + scale, size.height - 14), 2.5f)
+        label("1 m", 14f, size.height - 26)
     }
 }
 
@@ -714,24 +787,24 @@ fun ManualDimensions(p: Product, dismiss: () -> Unit, save: (Dimensions, String)
 
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("Add assembled chair dimensions", fontWeight = FontWeight.Bold, color = Forest) },
+        title = { Text("Add assembled dimensions", fontWeight = FontWeight.Bold, color = Forest) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("${p.title}\n\nEnter assembled dimensions (not package dimensions). Values will be marked 'user-provided'.", fontSize = 13.sp, color = TextMuted)
-                OutlinedTextField(width, { width = it }, label = { Text("Width (cm)") }, shape = RoundedCornerShape(8.dp))
-                OutlinedTextField(depth, { depth = it }, label = { Text("Depth (cm)") }, shape = RoundedCornerShape(8.dp))
-                OutlinedTextField(height, { height = it }, label = { Text("Height (cm)") }, shape = RoundedCornerShape(8.dp))
-                OutlinedTextField(source, { source = it.take(4000) }, label = { Text("Pasted source notes / measurements") }, shape = RoundedCornerShape(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${p.title}\n\nEnter assembled dimensions (not package dimensions). Values will be marked 'user-provided'.", fontSize = 12.sp, color = TextMuted)
+                OutlinedTextField(width, { width = it }, label = { Text("Width (cm)") }, shape = RoundedCornerShape(6.dp))
+                OutlinedTextField(depth, { depth = it }, label = { Text("Depth (cm)") }, shape = RoundedCornerShape(6.dp))
+                OutlinedTextField(height, { height = it }, label = { Text("Height (cm)") }, shape = RoundedCornerShape(6.dp))
+                OutlinedTextField(source, { source = it.take(4000) }, label = { Text("Source notes or measurements") }, shape = RoundedCornerShape(6.dp))
             }
         },
         confirmButton = {
             Button(
                 enabled = d != null && source.isNotBlank(),
                 onClick = { save(d!!, source) },
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Forest)
             ) {
-                Text("Use these dimensions")
+                Text("Use dimensions")
             }
         },
         dismissButton = {
