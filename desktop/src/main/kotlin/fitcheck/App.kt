@@ -13,6 +13,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import java.awt.FileDialog
@@ -70,7 +73,7 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
                     }
                 },enabled=job?.isActive!=true) {Text("Import room")}
                 Button(onClick={
-                    room=demoRoom();products=demoProducts();saved=true;selectedId=products.first().id;reset()
+                    room=demoRoom();products=demoProducts();saved=true;request=parseFixtureRequest(prompt);selectedId=products.first().id;reset()
                     stores=mapOf("Amazon UAE" to "Saved fixture", "Noon UAE" to "Saved fixture", "Temu" to "Saved fixture")
                     status="Saved synthetic demo · no real offers";log("Loaded saved room and 3 synthetic product fixtures")
                 },enabled=job?.isActive!=true) {Text("Load saved demo")}
@@ -130,7 +133,7 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
                     if(stores.isNotEmpty()) Text(stores.entries.joinToString(" • ") {"${it.key}: ${it.value}"},fontSize=12.sp,color=Teal)
                     if(products.isNotEmpty()) Text("${request.category} · ${request.budget?.let { "Budget ${request.currency} $it" } ?: "Budget unspecified"} · ${request.colour ?: "Colour unspecified"}\nRequired: ${request.requiredFeatures.joinToString().ifEmpty { "none" }} · Preferred: ${request.preferredFeatures.joinToString().ifEmpty { "none" }}\n${request.unknowns.joinToString()}",fontSize=12.sp,color=Muted)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                        val ranked=products.sortedWith(compareBy<Product> { requirementFailures(it,request) }.thenBy { budgetStatus(it,request)!=EvidenceStatus.SUPPORTED }.thenBy { p -> room?.let { rr -> p.previewSize()?.let {checkPlacement(rr,it,pose).fits} }!=true }.thenBy { it.price?:Double.MAX_VALUE })
+                        val ranked=products.sortedWith(compareBy<Product> { requirementFailures(it,request) }.thenBy { budgetStatus(it,request)!=EvidenceStatus.SUPPORTED }.thenBy { p -> room?.let { rr -> p.previewSize()?.let {checkPlacement(rr,it,pose).fits} }!=true }.thenBy { if(it.currency==request.currency) it.price?:Double.MAX_VALUE else Double.MAX_VALUE })
                         val lowest=products.filter { it.currency==request.currency && it.price!=null }.minOfOrNull { it.price!! }
                         ranked.forEach { p -> ProductCard(p,p.id==selectedId,request,p.price!=null && p.price==lowest,
                             select={selectedId=p.id;log("Preview selected: ${p.title.take(80)}");if(p.previewSize()==null) manualFor=p else log("Checked footprint against current room")},manual={manualFor=p}) }
@@ -165,9 +168,7 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
             if(lowest) Text("Lowest observed price among these results${if(p.savedDemo) " (fixtures)" else ""}",fontSize=11.sp,color=Teal)
             val d=p.previewSize()
             Text(d?.let {"W ${fmt(it.width)} × D ${fmt(it.depth)} × H ${fmt(it.height)} m · ${p.dimensions!!.origin}"}?:"Assembled dimensions missing — preview needs your input",fontSize=12.sp)
-            Text("Variant: ${p.variant?:"unknown"} · Seller: ${p.seller?:"unknown"}\nDelivery: ${p.delivery?:"unknown"} · Availability: ${p.availability?:"unknown"}",fontSize=11.sp,color=Muted)
-            (r.requiredFeatures+r.preferredFeatures+listOfNotNull(r.colour)).distinct().forEach { name -> val f=p.features.find {it.name.equals(name,true)};Text("$name: ${f?.status?:EvidenceStatus.UNKNOWN}",fontSize=11.sp) }
-            if(p.issues.isNotEmpty()) Text(p.issues.joinToString(" · "),fontSize=11.sp,color=Color(0xFF98601D))
+            Text((r.requiredFeatures+r.preferredFeatures+listOfNotNull(r.colour)).distinct().joinToString(" · ") { name -> val f=p.features.find {it.name.equals(name,true)};"$name: ${f?.status?:EvidenceStatus.UNKNOWN}" },fontSize=11.sp)
             var evidence by remember(p.id) {mutableStateOf(false)}
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                 Button(onClick=select) {Text(if(d==null) "Enter size" else "Preview")}
@@ -176,6 +177,8 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
                 if(!p.savedDemo) TextButton(onClick={runCatching { Desktop.getDesktop().browse(URI(p.url)) }}) {Text("Listing ↗")}
             }
             if(evidence) {
+                Text("Variant: ${p.variant?:"unknown"} · Seller: ${p.seller?:"unknown"}\nDelivery: ${p.delivery?:"unknown"} · Availability: ${p.availability?:"unknown"}",fontSize=11.sp,color=Muted)
+                if(p.issues.isNotEmpty()) Text(p.issues.joinToString(" · "),fontSize=11.sp,color=Color(0xFF98601D))
                 Text("Retrieved ${p.retrievedAt}\n${p.url}\n${p.dimensions?.source.orEmpty()}\n${p.source}",fontSize=11.sp,color=Muted)
                 p.features.filter {it.source.isNotBlank()}.forEach {Text("${it.name}: ${it.source}",fontSize=11.sp,color=Muted)}
             }
@@ -184,19 +187,22 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
 }
 
 @Composable fun RoomCanvas(room:Room,d:Dimensions?,pose:Pose,change:(Pose)->Unit,modifier:Modifier) {
+    val textMeasurer=rememberTextMeasurer()
     val points=room.walls.flatMap(::wallEnds)+room.boundary+room.objects.flatMap {footprint(it.dimensions,it.pose)}
     val minX=(points.minOfOrNull {it.x}?:-2.0)-.5;val minZ=(points.minOfOrNull {it.z}?:-2.0)-.5
     val maxX=(points.maxOfOrNull {it.x}?:2.0)+.5;val maxZ=(points.maxOfOrNull {it.z}?:2.0)+.5
     var scale by remember {mutableStateOf(1f)}
+    var origin by remember {mutableStateOf(Offset.Zero)}
     val latestPose by rememberUpdatedState(pose)
     var dragging by remember {mutableStateOf(false)}
     Canvas(modifier.background(Color(0xFFF6F8F5),RoundedCornerShape(12.dp)).pointerInput(room,d) {
-        detectDragGestures(onDragStart={ offset -> dragging=d!=null && inside(Point(offset.x/scale+minX,offset.y/scale+minZ),footprint(d,latestPose)) },onDragEnd={dragging=false}) {event,delta ->
+        detectDragGestures(onDragStart={ offset -> dragging=d!=null && inside(Point((offset.x-origin.x)/scale+minX,(offset.y-origin.y)/scale+minZ),footprint(d,latestPose)) },onDragEnd={dragging=false}) {event,delta ->
             if(dragging) {event.consume();change(latestPose.copy(x=latestPose.x+delta.x/scale,z=latestPose.z+delta.y/scale))}
         }
     }) {
-        scale=min(size.width/(maxX-minX).toFloat(),size.height/(maxZ-minZ).toFloat())
-        fun pt(p:Point)=Offset(((p.x-minX)*scale).toFloat(),((p.z-minZ)*scale).toFloat())
+        scale=min(size.width/(maxX-minX).toFloat(),(size.height-30).coerceAtLeast(1f)/(maxZ-minZ).toFloat())
+        origin=Offset(((size.width-(maxX-minX)*scale)/2).toFloat(),0f)
+        fun pt(p:Point)=origin+Offset(((p.x-minX)*scale).toFloat(),((p.z-minZ)*scale).toFloat())
         fun path(points:List<Point>)=Path().apply {points.forEachIndexed {i,p ->val q=pt(p);if(i==0) moveTo(q.x,q.y) else lineTo(q.x,q.y)};close()}
         for(x in floor(minX*2).toInt()..ceil(maxX*2).toInt()) drawLine(Color(0xFFE3EAE5),pt(Point(x/2.0,minZ)),pt(Point(x/2.0,maxZ)),1f)
         for(z in floor(minZ*2).toInt()..ceil(maxZ*2).toInt()) drawLine(Color(0xFFE3EAE5),pt(Point(minX,z/2.0)),pt(Point(maxX,z/2.0)),1f)
@@ -204,8 +210,7 @@ fun requirementFailures(p:Product,r:Preferences):Int = (r.requiredFeatures+listO
         room.openings.forEach {val e=wallEnds(it);drawLine(Color(0xFFCB9D51),pt(e[0]),pt(e[1]),6f)}
         room.objects.forEach {drawPath(path(footprint(it.dimensions,it.pose)),Color(0xFFBAC7C3))}
         fun label(text:String,x:Float,y:Float) {
-            val paint=org.jetbrains.skia.Paint().apply {color=0xFF007C78.toInt()};val font=org.jetbrains.skia.Font(null,13f)
-            drawContext.canvas.nativeCanvas.drawString(text,x,y,font,paint);font.close();paint.close()
+            drawText(textMeasurer,text,topLeft=Offset(x,y),style=TextStyle(color=Teal,fontSize=11.sp))
         }
         if(d!=null) {
             val p=path(footprint(d,pose));drawPath(p,Teal.copy(alpha=.15f));drawPath(p,Teal,style=Stroke(3f))
