@@ -54,15 +54,39 @@ struct ContentView: View {
         let initialRoom = saved?.room ?? DemoKt.demoRoom()
         _activeRoom = State(initialValue: initialRoom)
         _queryText = State(initialValue: saved?.query ?? RoomPersistence.loadLastQuery())
-        let initialProducts = (saved?.products.isEmpty == false) ? saved!.products : DemoKt.demoProducts()
+        let initialSampleMode = saved?.sampleMode ?? RoomPersistence.loadSampleMode()
+        _sampleMode = State(initialValue: initialSampleMode)
+
+        let initialProducts: [Product]
+        if let saved = saved {
+            initialProducts = saved.products
+        } else {
+            initialProducts = DemoKt.demoProducts()
+        }
         _products = State(initialValue: initialProducts)
         _selectedProduct = State(initialValue: initialProducts.first(where: { $0.id == saved?.selectedProductId }) ?? initialProducts.first)
-        _chairPose = State(initialValue: saved?.chairPose ?? Pose(x: 2.0, z: 2.0, yaw: 0.0))
+        _chairPose = State(initialValue: saved?.chairPose ?? GeometryKt.initialPlacement(room: initialRoom, d: initialProducts.first?.previewSize()))
         _retailerStatuses = State(initialValue: saved?.retailerStatuses ?? [
             "Amazon UAE": "Sample fixture",
             "Noon UAE": "Sample fixture",
             "Temu": "Sample fixture"
         ])
+    }
+
+    private var productProvenanceBadge: (text: String, color: Color) {
+        if sampleMode {
+            return ("SAMPLE DATA", forestGreen)
+        }
+        if products.isEmpty {
+            return ("NO LIVE RESULTS", openingsAmber)
+        }
+        if products.allSatisfy({ $0.provenance == ProductProvenance.fixture }) {
+            return ("SAMPLE DATA", Color.secondary)
+        }
+        if products.contains(where: { $0.provenance == ProductProvenance.savedLive }) {
+            return ("SAVED LIVE RESULTS", forestGreen)
+        }
+        return ("LIVE RESULTS", forestGreen)
     }
 
     var body: some View {
@@ -83,10 +107,27 @@ struct ContentView: View {
                                     .foregroundColor(charcoalText)
                                     .lineLimit(1)
                             }
-                            if activeRoom.savedDemo {
-                                Text("Sample room")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+                            HStack(spacing: 6) {
+                                if activeRoom.savedDemo {
+                                    Text("SAMPLE ROOM")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(sageSurface)
+                                        .foregroundColor(.secondary)
+                                        .clipShape(Capsule())
+                                } else {
+                                    let quality = activeRoom.scanQuality()
+                                    let label = (quality == ScanQuality.complete) ? "COMPLETE SCAN" : "PARTIAL SCAN"
+                                    let col = (quality == ScanQuality.complete) ? forestGreen : openingsAmber
+                                    Text(label)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(sageSurface)
+                                        .foregroundColor(col)
+                                        .clipShape(Capsule())
+                                }
                             }
                         }
                         Spacer()
@@ -96,6 +137,7 @@ struct ContentView: View {
                             }
                             Button(action: {
                                 activeRoom = DemoKt.demoRoom()
+                                chairPose = GeometryKt.initialPlacement(room: activeRoom, d: selectedProduct?.previewSize())
                                 persistCurrentSession()
                                 statusBanner = "Sample room loaded"
                             }) {
@@ -139,9 +181,20 @@ struct ContentView: View {
 
                     // 3. Shopping Sidebar / Discovery
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Find furniture.")
-                            .font(.headline)
-                            .foregroundColor(charcoalText)
+                        HStack {
+                            Text("Find furniture.")
+                                .font(.headline)
+                                .foregroundColor(charcoalText)
+                            Spacer()
+                            Text(productProvenanceBadge.text)
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(sageSurface)
+                                .foregroundColor(productProvenanceBadge.color)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(productProvenanceBadge.color.opacity(0.3), lineWidth: 1))
+                        }
                         Text("Describe the chair you’re looking for.")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
@@ -172,9 +225,16 @@ struct ContentView: View {
 
                         // Sample Mode Toggle
                         HStack {
-                            Toggle("Sample mode", isOn: $sampleMode)
-                                .toggleStyle(SwitchToggleStyle(tint: forestGreen))
-                                .font(.subheadline)
+                            Toggle("Sample mode", isOn: Binding(
+                                get: { sampleMode },
+                                set: { newValue in
+                                    sampleMode = newValue
+                                    RoomPersistence.saveSampleMode(newValue)
+                                    persistCurrentSession()
+                                }
+                            ))
+                            .toggleStyle(SwitchToggleStyle(tint: forestGreen))
+                            .font(.subheadline)
                             Spacer()
                             if sampleMode {
                                 Text("Offline demo")
@@ -257,8 +317,10 @@ struct ContentView: View {
                     controller: capture,
                     onAccept: { newRoom in
                         activeRoom = newRoom
+                        chairPose = GeometryKt.initialPlacement(room: newRoom, d: selectedProduct?.previewSize())
                         persistCurrentSession()
-                        statusBanner = "Scanned room accepted and saved"
+                        let quality = newRoom.scanQuality()
+                        statusBanner = (quality == ScanQuality.complete) ? "Complete room scan accepted" : "Partial room scan accepted (boundary unverified)"
                         showScanSheet = false
                     },
                     onDismiss: {
@@ -294,6 +356,7 @@ struct ContentView: View {
                     if let text = try? String(contentsOf: url),
                        let room = RoomPersistence.safeDecodeRoom(json: text) {
                         activeRoom = room
+                        chairPose = GeometryKt.initialPlacement(room: room, d: selectedProduct?.previewSize())
                         persistCurrentSession()
                         statusBanner = "Imported room: \(room.name)"
                     } else {
@@ -313,7 +376,8 @@ struct ContentView: View {
             products: products,
             selectedProductId: selectedProduct?.id,
             chairPose: chairPose,
-            retailerStatuses: retailerStatuses
+            retailerStatuses: retailerStatuses,
+            sampleMode: sampleMode
         )
     }
 
@@ -349,6 +413,14 @@ struct ContentView: View {
         // Live mode
         if let err = credentials.validationError {
             statusBanner = err
+            searchLogs.append("Missing credentials: \(err)")
+            if products.allSatisfy({ $0.provenance == ProductProvenance.fixture }) {
+                products = []
+                selectedProduct = nil
+                for store in ["Amazon UAE", "Noon UAE", "Temu"] {
+                    retailerStatuses[store] = "Key required"
+                }
+            }
             showConnections = true
             isSearching = false
             return
@@ -399,6 +471,12 @@ struct ContentView: View {
                                 self.chairPose = pose
                             }
                         }
+                    },
+                    onDiagnostic: { id, diag in
+                        DispatchQueue.main.async {
+                            guard id == self.activeRequestId else { return }
+                            self.searchLogs.append(diag)
+                        }
                     }
                 )
                 DispatchQueue.main.async {
@@ -424,7 +502,6 @@ struct ContentView: View {
             }
         }
     }
-
     private func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
@@ -471,10 +548,18 @@ struct ProductCardView: View {
                         .foregroundColor(forestGreen)
                         .clipShape(Capsule())
                 }
-                if product.savedDemo {
+                if product.provenance == ProductProvenance.fixture {
                     Text("Sample fixture")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
+                } else if product.provenance == ProductProvenance.savedLive {
+                    Text("Saved live result")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(forestGreen)
+                } else {
+                    Text("Live result")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(forestGreen)
                 }
             }
 
@@ -559,9 +644,29 @@ struct ProductCardView: View {
                 Spacer()
 
                 if let url = URL(string: product.url) {
-                    Link("Store ↗", destination: url)
-                        .font(.caption)
-                        .foregroundColor(forestGreen)
+                    if product.provenance == ProductProvenance.fixture {
+                        Link("Retailer home · sample ↗", destination: url)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        let isAccepted: Bool = {
+                            for r in [Retailer.amazon, Retailer.noon, Retailer.temu] {
+                                if r.label == product.retailer && r.accepts(url: product.url) {
+                                    return true
+                                }
+                            }
+                            return false
+                        }()
+                        if isAccepted {
+                            Link("Open product ↗", destination: url)
+                                .font(.caption)
+                                .foregroundColor(forestGreen)
+                        } else {
+                            Text("Listing URL unverified")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
             }
             .padding(.top, 4)
@@ -667,6 +772,11 @@ struct ScanSheetView: View {
                     }
 
                 case .reviewing(let room):
+                    let raw = (try? RoomExporter.data(room)) ?? Data()
+                    let jsonStr = String(decoding: raw, as: UTF8.self)
+                    let decodedRoom = RoomPersistence.safeDecodeRoom(json: jsonStr)
+                    let quality = decodedRoom?.scanQuality() ?? ScanQuality.unusable
+
                     VStack(spacing: 14) {
                         Text("Review scan")
                             .font(.headline)
@@ -679,23 +789,44 @@ struct ScanSheetView: View {
                             .frame(height: 280)
                             .padding(.horizontal)
 
+                        if quality == ScanQuality.complete {
+                            Text("Complete scan · Boundary closed and placement-ready")
+                                .font(.caption.bold())
+                                .foregroundColor(forestGreen)
+                        } else if quality == ScanQuality.partial {
+                            Text("⚠️ Partial scan: Only \(room.walls.count) walls captured. Room boundary cannot be verified; furniture placement cannot confirm wall clearance.")
+                                .font(.caption)
+                                .foregroundColor(openingsAmber)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        } else {
+                            Text("❌ Incomplete scan: No walls detected. Room cannot be used for placement.")
+                                .font(.caption)
+                                .foregroundColor(openingsAmber)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+
                         VStack(spacing: 10) {
-                            Button("Accept scan") {
-                                do {
-                                    let raw = try RoomExporter.data(room)
-                                    let jsonStr = String(decoding: raw, as: UTF8.self)
-                                    guard let decoded = RoomPersistence.safeDecodeRoom(json: jsonStr) else {
-                                        controller.message = "Scan geometry failed validation. Previous room preserved."
-                                        return
+                            if quality == ScanQuality.complete {
+                                Button("Accept scan") {
+                                    if let decoded = decodedRoom {
+                                        onAccept(decoded)
                                     }
-                                    onAccept(decoded)
-                                } catch {
-                                    controller.message = "Failed to process scan data: \(error.localizedDescription)"
                                 }
+                                .buttonStyle(.borderedProminent)
+                                .tint(forestGreen)
+                                .controlSize(.large)
+                            } else if quality == ScanQuality.partial {
+                                Button("Use partial scan (boundary fit unverified)") {
+                                    if let decoded = decodedRoom {
+                                        onAccept(decoded)
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(openingsAmber)
+                                .controlSize(.large)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(forestGreen)
-                            .controlSize(.large)
 
                             HStack(spacing: 16) {
                                 Button("Scan again") {
@@ -766,11 +897,15 @@ struct ScanSheetView: View {
 struct ConnectionsSheetView: View {
     @ObservedObject var credentials: SessionCredentials
     @Environment(\.dismiss) private var dismiss
+    @State private var saveMessage: String = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("Runtime Connections"), footer: Text("Keys are kept in memory for this session only and are never written to disk, exported rooms, or logs.")) {
+                Section(
+                    header: Text("Runtime Connections"),
+                    footer: Text("Stored securely in this device’s Keychain. Keys are loaded into memory on launch and are never written to disk, exported rooms, or logs.")
+                ) {
                     HStack {
                         Text("LLM Provider")
                         Spacer()
@@ -782,9 +917,47 @@ struct ConnectionsSheetView: View {
                     SecureField("Tavily Search Key", text: $credentials.tavilyKey)
                 }
 
+                Section(header: Text("Credential Status")) {
+                    HStack {
+                        Text("OpenAI")
+                        Spacer()
+                        Text(credentials.openAIStatus)
+                            .foregroundColor(credentials.hasOpenAIKey ? forestGreen : openingsAmber)
+                            .font(.caption)
+                    }
+                    HStack {
+                        Text("Tavily")
+                        Spacer()
+                        Text(credentials.tavilyStatus)
+                            .foregroundColor(credentials.hasTavilyKey ? forestGreen : openingsAmber)
+                            .font(.caption)
+                    }
+                    if !saveMessage.isEmpty {
+                        Text(saveMessage)
+                            .font(.caption)
+                            .foregroundColor(forestGreen)
+                    }
+                }
+
                 Section {
-                    Button("Clear keys", role: .destructive) {
-                        credentials.clear()
+                    Button("Save securely to Keychain") {
+                        do {
+                            try credentials.saveToKeychain()
+                            saveMessage = "Credentials saved securely to Keychain."
+                        } catch {
+                            saveMessage = "Keychain error: \(error.localizedDescription)"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(forestGreen)
+
+                    Button("Clear saved keys", role: .destructive) {
+                        do {
+                            try credentials.clear()
+                            saveMessage = "Keys cleared from memory and Keychain."
+                        } catch {
+                            saveMessage = "Error clearing keys: \(error.localizedDescription)"
+                        }
                     }
                 }
             }
@@ -882,7 +1055,8 @@ struct EditDimensionsSheetView: View {
                                 availability: product.availability,
                                 issues: product.issues,
                                 source: product.source,
-                                savedDemo: product.savedDemo
+                                savedDemo: product.savedDemo,
+                                provenance: product.provenance
                             )
                             onSave(updated)
                             dismiss()

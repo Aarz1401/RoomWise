@@ -1,5 +1,7 @@
 import SwiftUI
 import FitCheckShared
+import ARKit
+import SceneKit
 
 private let forestGreen = Color(red: 0.14, green: 0.29, blue: 0.21)
 private let sageSurface = Color(red: 0.94, green: 0.95, blue: 0.94)
@@ -12,9 +14,28 @@ struct FloorPlanCanvas: View {
     let selectedProduct: Product?
     @Binding var pose: Pose
     let onPoseChange: (Pose) -> Void
+    @State private var showARPreview = false
+    private var arDimensions: Dimensions {
+        selectedProduct?.previewSize() ?? Dimensions(width: 0.62, depth: 0.64, height: 1.12)
+    }
 
     var body: some View {
         VStack(spacing: 12) {
+            HStack {
+                Label("3D room preview", systemImage: "cube.transparent")
+                    .font(.caption.bold())
+                    .foregroundColor(forestGreen)
+                Spacer()
+                Button {
+                    showARPreview = true
+                } label: {
+                    Label("AR Preview", systemImage: "arkit")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(forestGreen)
+                .controlSize(.small)
+            }
+
             FloorPlanDrawingView(
                 room: room,
                 selectedProduct: selectedProduct,
@@ -31,6 +52,20 @@ struct FloorPlanCanvas: View {
                     onPoseChange: onPoseChange
                 )
             }
+        }
+        .sheet(isPresented: $showARPreview) {
+            ARPreviewScreen(
+                productTitle: selectedProduct?.title ?? "True-scale chair preview",
+                dimensions: arDimensions
+            )
+        }
+        .onAppear {
+            #if targetEnvironment(simulator)
+            // Presentation convenience: the Simulator cannot run camera AR, so
+            // open the honest 3D rehearsal automatically. Done returns to the
+            // preloaded friend scan beneath it.
+            showARPreview = true
+            #endif
         }
     }
 }
@@ -52,15 +87,58 @@ struct FloorPlanDrawingView: View {
             let maxZ = bounds.maxZ
             let roomWidth = max(maxX - minX, 1.0)
             let roomHeight = max(maxZ - minZ, 1.0)
-            let padding: CGFloat = 20.0
-            let scale = min((geometry.size.width - padding * 2) / CGFloat(roomWidth),
-                            (geometry.size.height - padding * 2) / CGFloat(roomHeight))
+            let padding: CGFloat = 18.0
+            let tallestWall = room.walls.map { min(max($0.dimensions.height, 0.4), 4.0) }.max() ?? 2.6
+            let tallestObject = room.objects.map { min(max($0.dimensions.height, 0.1), 4.0) }.max() ?? 0.0
+            let selectedHeight = selectedProduct?.previewSize()?.height ?? 0.0
+            let maxHeight = max(tallestWall, tallestObject, selectedHeight)
+            let projectedWidth = CGFloat(roomWidth + roomHeight) * 0.72
+            let projectedHeight = CGFloat(roomWidth + roomHeight) * 0.36 + CGFloat(maxHeight) * 0.75
+            let scale = min((geometry.size.width - padding * 2) / max(projectedWidth, 1),
+                            (geometry.size.height - padding * 2) / max(projectedHeight, 1))
+            let centerX = (minX + maxX) / 2
+            let centerZ = (minZ + maxZ) / 2
+            let floorHalfHeight = CGFloat(roomWidth + roomHeight) * 0.18 * scale
+            let baseY = padding + CGFloat(maxHeight) * 0.75 * scale + floorHalfHeight
 
             Canvas { context, size in
-                func toScreen(x: Double, z: Double) -> CGPoint {
-                    let sx = padding + CGFloat(x - minX) * scale
-                    let sz = padding + CGFloat(z - minZ) * scale
-                    return CGPoint(x: sx, y: sz)
+                func toScreen(x: Double, z: Double, y: Double = 0) -> CGPoint {
+                    let dx = CGFloat(x - centerX)
+                    let dz = CGFloat(z - centerZ)
+                    return CGPoint(
+                        x: size.width / 2 + (dx - dz) * scale * 0.72,
+                        y: baseY + (dx + dz) * scale * 0.36 - CGFloat(y) * scale * 0.75
+                    )
+                }
+
+                func polygon(_ points: [CGPoint]) -> Path {
+                    var path = Path()
+                    guard let first = points.first else { return path }
+                    path.move(to: first)
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                    path.closeSubpath()
+                    return path
+                }
+
+                func drawBox(footprint: [Point], height: Double, fill: Color, stroke: Color) {
+                    guard footprint.count >= 4 else { return }
+                    let clampedHeight = min(max(height, 0.08), 4.0)
+                    for index in footprint.indices {
+                        let next = (index + 1) % footprint.count
+                        let a = footprint[index]
+                        let b = footprint[next]
+                        let side = polygon([
+                            toScreen(x: a.x, z: a.z),
+                            toScreen(x: b.x, z: b.z),
+                            toScreen(x: b.x, z: b.z, y: clampedHeight),
+                            toScreen(x: a.x, z: a.z, y: clampedHeight)
+                        ])
+                        context.fill(side, with: .color(fill.opacity(0.58)))
+                        context.stroke(side, with: .color(stroke.opacity(0.65)), lineWidth: 0.8)
+                    }
+                    let top = polygon(footprint.map { toScreen(x: $0.x, z: $0.z, y: clampedHeight) })
+                    context.fill(top, with: .color(fill.opacity(0.92)))
+                    context.stroke(top, with: .color(stroke), lineWidth: 1.2)
                 }
 
                 // 1. Grid
@@ -81,14 +159,19 @@ struct FloorPlanDrawingView: View {
                     gz += 0.5
                 }
 
-                // 2. Walls
+                // 2. Walls, extruded to their captured height.
                 for wall in room.walls {
                     let ends = GeometryKt.wallEnds(e: wall)
                     if ends.count >= 2 {
-                        var p = Path()
-                        p.move(to: toScreen(x: ends[0].x, z: ends[0].z))
-                        p.addLine(to: toScreen(x: ends[1].x, z: ends[1].z))
-                        context.stroke(p, with: .color(forestGreen), lineWidth: 3.5)
+                        let h = min(max(wall.dimensions.height, 0.4), 4.0)
+                        let face = polygon([
+                            toScreen(x: ends[0].x, z: ends[0].z),
+                            toScreen(x: ends[1].x, z: ends[1].z),
+                            toScreen(x: ends[1].x, z: ends[1].z, y: h),
+                            toScreen(x: ends[0].x, z: ends[0].z, y: h)
+                        ])
+                        context.fill(face, with: .color(forestGreen.opacity(0.18)))
+                        context.stroke(face, with: .color(forestGreen), lineWidth: 1.8)
                     }
                 }
 
@@ -96,56 +179,47 @@ struct FloorPlanDrawingView: View {
                 for opening in room.openings {
                     let ends = GeometryKt.wallEnds(e: opening)
                     if ends.count >= 2 {
-                        var p = Path()
-                        p.move(to: toScreen(x: ends[0].x, z: ends[0].z))
-                        p.addLine(to: toScreen(x: ends[1].x, z: ends[1].z))
-                        context.stroke(p, with: .color(openingsAmber), lineWidth: 3.0)
+                        let h = min(max(opening.dimensions.height, 0.4), 3.2)
+                        let face = polygon([
+                            toScreen(x: ends[0].x, z: ends[0].z),
+                            toScreen(x: ends[1].x, z: ends[1].z),
+                            toScreen(x: ends[1].x, z: ends[1].z, y: h),
+                            toScreen(x: ends[0].x, z: ends[0].z, y: h)
+                        ])
+                        context.fill(face, with: .color(openingsAmber.opacity(0.32)))
+                        context.stroke(face, with: .color(openingsAmber), lineWidth: 2.0)
                     }
                 }
 
-                // 4. Objects
-                for obj in room.objects {
+                // 4. Recognized objects as dimensionally scaled 3D boxes.
+                for obj in room.objects.sorted(by: { ($0.pose.x + $0.pose.z) < ($1.pose.x + $1.pose.z) }) {
                     let fp = GeometryKt.footprint(d: obj.dimensions, p: obj.pose)
-                    if fp.count >= 4 {
-                        var p = Path()
-                        p.move(to: toScreen(x: fp[0].x, z: fp[0].z))
-                        for pt in fp.dropFirst() {
-                            p.addLine(to: toScreen(x: pt.x, z: pt.z))
-                        }
-                        p.closeSubpath()
-                        context.fill(p, with: .color(sageSurface.opacity(0.85)))
-                        context.stroke(p, with: .color(forestGreen.opacity(0.5)), lineWidth: 1.2)
-                    }
+                    drawBox(footprint: fp, height: obj.dimensions.height, fill: sageSurface, stroke: forestGreen.opacity(0.62))
                 }
 
-                // 5. Selected chair footprint
+                // 5. Selected candidate as a highlighted 3D volume.
                 if let product = selectedProduct, let dims = product.previewSize() {
                     let fp = GeometryKt.footprint(d: dims, p: pose)
                     if fp.count >= 4 {
-                        var p = Path()
-                        p.move(to: toScreen(x: fp[0].x, z: fp[0].z))
-                        for pt in fp.dropFirst() {
-                            p.addLine(to: toScreen(x: pt.x, z: pt.z))
-                        }
-                        p.closeSubpath()
-                        context.fill(p, with: .color(forestGreen.opacity(0.25)))
-                        context.stroke(p, with: .color(forestGreen), lineWidth: 2.2)
+                        drawBox(footprint: fp, height: dims.height, fill: forestGreen.opacity(0.55), stroke: forestGreen)
 
-                        let center = toScreen(x: pose.x, z: pose.z)
+                        let center = toScreen(x: pose.x, z: pose.z, y: dims.height + 0.16)
                         let wCm = Int(round(dims.width * 100))
                         let dCm = Int(round(dims.depth * 100))
-                        context.draw(Text("\(wCm) × \(dCm) cm").font(.system(size: 11, weight: .semibold)), at: center)
+                        let hCm = Int(round(dims.height * 100))
+                        context.draw(Text("\(wCm) × \(dCm) × \(hCm) cm").font(.system(size: 10, weight: .semibold)), at: center)
                     }
                 }
 
-                // 6. 1m scale bar
-                let sStart = CGPoint(x: 16, y: geometry.size.height - 16)
-                let sEnd = CGPoint(x: 16 + CGFloat(1.0) * scale, y: geometry.size.height - 16)
+                // 6. 1m floor scale and explicit view label.
+                let sStart = toScreen(x: minX, z: maxZ)
+                let sEnd = toScreen(x: minX + 1.0, z: maxZ)
                 var sp = Path()
                 sp.move(to: sStart)
                 sp.addLine(to: sEnd)
                 context.stroke(sp, with: .color(forestGreen), lineWidth: 2.5)
-                context.draw(Text("1 m").font(.system(size: 10, weight: .medium)), at: CGPoint(x: 16 + (scale / 2.0), y: geometry.size.height - 26))
+                context.draw(Text("1 m").font(.system(size: 9, weight: .medium)), at: CGPoint(x: (sStart.x + sEnd.x) / 2, y: (sStart.y + sEnd.y) / 2 + 11))
+                context.draw(Text("3D ROOM PREVIEW").font(.system(size: 9, weight: .bold)).foregroundColor(forestGreen), at: CGPoint(x: size.width - 67, y: 13))
             }
             .background(Color(red: 0.97, green: 0.97, blue: 0.96))
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -158,8 +232,10 @@ struct FloorPlanDrawingView: View {
                             dragStartPose = pose
                         }
                         if let start = dragStartPose {
-                            let dmx = Double(value.translation.width / scale)
-                            let dmz = Double(value.translation.height / scale)
+                            let projectedX = Double(value.translation.width / (scale * 0.72))
+                            let projectedZ = Double(value.translation.height / (scale * 0.36))
+                            let dmx = (projectedX + projectedZ) / 2
+                            let dmz = (projectedZ - projectedX) / 2
                             let newPose = Pose(x: start.x + dmx, z: start.z + dmz, yaw: start.yaw)
                             pose = newPose
                             onPoseChange(newPose)
@@ -187,6 +263,13 @@ struct FloorPlanDrawingView: View {
             allX.append(o.pose.x)
             allZ.append(o.pose.z)
         }
+        if let dims = selectedProduct?.previewSize() {
+            let fp = GeometryKt.footprint(d: dims, p: pose)
+            for pt in fp {
+                allX.append(pt.x)
+                allZ.append(pt.z)
+            }
+        }
 
         let minX = (allX.min() ?? 0.0) - 0.5
         let maxX = (allX.max() ?? 4.0) + 0.5
@@ -195,6 +278,194 @@ struct FloorPlanDrawingView: View {
 
         return (minX, maxX, minZ, maxZ)
     }
+}
+
+private struct ARPreviewScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    let productTitle: String
+    let dimensions: Dimensions
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if ARWorldTrackingConfiguration.isSupported {
+                    ZStack(alignment: .bottom) {
+                        ARFurniturePlacementView(dimensions: dimensions)
+                            .ignoresSafeArea(edges: .bottom)
+                        Text("Move the phone to find the floor, then tap once to place the chair at true scale.")
+                            .font(.caption.weight(.medium))
+                            .multilineTextAlignment(.center)
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .padding()
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        FurnitureScenePreview(dimensions: dimensions)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        Label("AR rehearsal mode", systemImage: "iphone.gen3.radiowaves.left.and.right")
+                            .font(.headline)
+                            .foregroundColor(forestGreen)
+                        Text("The iPhone Simulator cannot provide camera tracking or LiDAR. This is the exact dimensionally scaled 3D chair used by real AR on a physical iPhone.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                        Text("\(Int(dimensions.width * 100)) × \(Int(dimensions.depth * 100)) × \(Int(dimensions.height * 100)) cm")
+                            .font(.caption.monospaced().bold())
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle(productTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ARFurniturePlacementView: UIViewRepresentable {
+    let dimensions: Dimensions
+
+    func makeCoordinator() -> Coordinator { Coordinator(dimensions: dimensions) }
+
+    func makeUIView(context: Context) -> ARSCNView {
+        let view = ARSCNView(frame: .zero)
+        view.scene = SCNScene()
+        view.automaticallyUpdatesLighting = true
+        view.autoenablesDefaultLighting = true
+        view.debugOptions = [.showFeaturePoints]
+
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal]
+        configuration.environmentTexturing = .automatic
+        view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+
+        let coaching = ARCoachingOverlayView()
+        coaching.sessionProvider = view
+        coaching.goal = .horizontalPlane
+        coaching.activatesAutomatically = true
+        coaching.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(coaching)
+        NSLayoutConstraint.activate([
+            coaching.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            coaching.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            coaching.topAnchor.constraint(equalTo: view.topAnchor),
+            coaching.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.placeChair(_:))))
+        return view
+    }
+
+    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: ARSCNView, coordinator: Coordinator) {
+        uiView.session.pause()
+    }
+
+    final class Coordinator: NSObject {
+        let dimensions: Dimensions
+        private var placedNode: SCNNode?
+
+        init(dimensions: Dimensions) { self.dimensions = dimensions }
+
+        @objc func placeChair(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? ARSCNView,
+                  let query = view.raycastQuery(from: gesture.location(in: view), allowing: .estimatedPlane, alignment: .horizontal),
+                  let result = view.session.raycast(query).first else { return }
+
+            placedNode?.removeFromParentNode()
+            let node = makeChairNode(dimensions)
+            let transform = result.worldTransform
+            node.simdPosition = SIMD3<Float>(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
+            view.scene.rootNode.addChildNode(node)
+            placedNode = node
+        }
+    }
+}
+
+private struct FurnitureScenePreview: UIViewRepresentable {
+    let dimensions: Dimensions
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView(frame: .zero)
+        let scene = SCNScene()
+        view.scene = scene
+        view.backgroundColor = UIColor(red: 0.94, green: 0.96, blue: 0.94, alpha: 1)
+        view.autoenablesDefaultLighting = true
+        view.allowsCameraControl = true
+
+        let chair = makeChairNode(dimensions)
+        scene.rootNode.addChildNode(chair)
+
+        let floor = SCNFloor()
+        floor.reflectivity = 0.08
+        floor.firstMaterial?.diffuse.contents = UIColor(red: 0.84, green: 0.88, blue: 0.85, alpha: 1)
+        scene.rootNode.addChildNode(SCNNode(geometry: floor))
+
+        let camera = SCNCamera()
+        camera.fieldOfView = 52
+        let cameraNode = SCNNode()
+        cameraNode.camera = camera
+        let span = Float(max(dimensions.width, dimensions.depth, dimensions.height, 1.0))
+        cameraNode.position = SCNVector3(span * 1.7, span * 1.25, span * 1.7)
+        cameraNode.look(at: SCNVector3(0, Float(dimensions.height * 0.42), 0))
+        scene.rootNode.addChildNode(cameraNode)
+        view.pointOfView = cameraNode
+        return view
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {}
+}
+
+private func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
+    let width = CGFloat(dimensions.width)
+    let depth = CGFloat(dimensions.depth)
+    let height = CGFloat(dimensions.height)
+    let root = SCNNode()
+
+    func box(_ w: CGFloat, _ h: CGFloat, _ d: CGFloat, _ position: SCNVector3, alpha: CGFloat = 1) -> SCNNode {
+        let geometry = SCNBox(width: w, height: h, length: d, chamferRadius: min(w, h, d) * 0.08)
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor(red: 0.14, green: 0.29, blue: 0.21, alpha: alpha)
+        material.roughness.contents = 0.72
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        node.position = position
+        return node
+    }
+
+    let seatY = height * 0.48
+    let seatThickness = max(height * 0.07, 0.045)
+    root.addChildNode(box(width, seatThickness, depth * 0.86, SCNVector3(0, Float(seatY), 0)))
+
+    let backHeight = max(height * 0.46, 0.25)
+    let backThickness = max(depth * 0.07, 0.035)
+    root.addChildNode(box(width * 0.94, backHeight, backThickness,
+                          SCNVector3(0, Float(seatY + backHeight * 0.48), Float(-depth * 0.43))))
+
+    let legHeight = max(seatY - seatThickness / 2, 0.12)
+    let legSize = max(min(width, depth) * 0.075, 0.025)
+    for x in [-1.0, 1.0] {
+        for z in [-1.0, 1.0] {
+            root.addChildNode(box(legSize, legHeight, legSize,
+                                  SCNVector3(Float(CGFloat(x) * (width / 2 - legSize)), Float(legHeight / 2), Float(CGFloat(z) * (depth * 0.38)))))
+        }
+    }
+
+    let armHeight = max(height * 0.04, 0.025)
+    for x in [-1.0, 1.0] {
+        root.addChildNode(box(armHeight, armHeight, depth * 0.62,
+                              SCNVector3(Float(CGFloat(x) * (width / 2 - armHeight / 2)), Float(seatY + height * 0.18), 0)))
+        root.addChildNode(box(armHeight, height * 0.18, armHeight,
+                              SCNVector3(Float(CGFloat(x) * (width / 2 - armHeight / 2)), Float(seatY + height * 0.09), Float(depth * 0.22))))
+    }
+    return root
 }
 
 struct PlacementControlsView: View {
@@ -256,10 +527,10 @@ struct PlacementControlsView: View {
                     .tint(forestGreen)
                     .controlSize(.small)
 
-                    Button("Reset") {
-                        let newPose = Pose(x: 2.0, z: 2.0, yaw: 0.0)
-                        pose = newPose
-                        onPoseChange(newPose)
+                    Button("Recenter") {
+                        let recentered = GeometryKt.initialPlacement(room: room, d: dims)
+                        pose = recentered
+                        onPoseChange(recentered)
                     }
                     .buttonStyle(.bordered)
                     .tint(forestGreen)

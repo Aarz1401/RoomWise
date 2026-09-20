@@ -244,7 +244,7 @@ fun RoomWiseApp() {
                                                 Text("Openings", fontSize = 11.sp, color = TextMuted)
                                             }
                                         }
-                                        Text("Top view · Metres", fontSize = 11.sp, color = TextMuted)
+                                        Text("Interactive 3D · Metres", fontSize = 11.sp, color = TextMuted)
                                     }
                                 } else {
                                     Box(
@@ -696,6 +696,12 @@ fun RoomCanvas(room: Room, d: Dimensions?, pose: Pose, change: (Pose) -> Unit, m
     val minZ = (points.minOfOrNull { it.z } ?: -2.0) - .5
     val maxX = (points.maxOfOrNull { it.x } ?: 2.0) + .5
     val maxZ = (points.maxOfOrNull { it.z } ?: 2.0) + .5
+    val roomWidth = (maxX - minX).coerceAtLeast(1.0)
+    val roomDepth = (maxZ - minZ).coerceAtLeast(1.0)
+    val centreX = (minX + maxX) / 2
+    val centreZ = (minZ + maxZ) / 2
+    val maxHeight = (room.walls.map { it.dimensions.height.coerceIn(.4, 4.0) } +
+        room.objects.map { it.dimensions.height.coerceIn(.1, 4.0) } + listOfNotNull(d?.height)).maxOrNull() ?: 2.6
     var scale by remember { mutableStateOf(1f) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val latestPose by rememberUpdatedState(pose)
@@ -704,76 +710,112 @@ fun RoomCanvas(room: Room, d: Dimensions?, pose: Pose, change: (Pose) -> Unit, m
     Canvas(
         modifier.background(SageSurface, RoundedCornerShape(8.dp)).pointerInput(room, d) {
             detectDragGestures(
-                onDragStart = { offset ->
-                    dragging = d != null && inside(Point((offset.x - origin.x) / scale + minX, (offset.y - origin.y) / scale + minZ), footprint(d, latestPose))
-                },
+                onDragStart = { dragging = d != null },
                 onDragEnd = { dragging = false }
             ) { event, delta ->
                 if (dragging) {
                     event.consume()
-                    change(latestPose.copy(x = latestPose.x + delta.x / scale, z = latestPose.z + delta.y / scale))
+                    val projectedX = delta.x / (scale * .72f)
+                    val projectedZ = delta.y / (scale * .36f)
+                    change(latestPose.copy(
+                        x = latestPose.x + (projectedX + projectedZ) / 2,
+                        z = latestPose.z + (projectedZ - projectedX) / 2
+                    ))
                 }
             }
         }
     ) {
-        scale = min(size.width / (maxX - minX).toFloat(), (size.height - 24).coerceAtLeast(1f) / (maxZ - minZ).toFloat())
-        origin = Offset(((size.width - (maxX - minX) * scale) / 2).toFloat(), 0f)
+        val projectedWidth = ((roomWidth + roomDepth) * .72).toFloat().coerceAtLeast(1f)
+        val projectedHeight = ((roomWidth + roomDepth) * .36 + maxHeight * .75).toFloat().coerceAtLeast(1f)
+        scale = min((size.width - 32f).coerceAtLeast(1f) / projectedWidth, (size.height - 32f).coerceAtLeast(1f) / projectedHeight)
+        val floorHalfHeight = ((roomWidth + roomDepth) * .18 * scale).toFloat()
+        origin = Offset(size.width / 2, 16f + (maxHeight * .75 * scale).toFloat() + floorHalfHeight)
 
-        fun pt(p: Point) = origin + Offset(((p.x - minX) * scale).toFloat(), ((p.z - minZ) * scale).toFloat())
-        fun path(points: List<Point>) = Path().apply {
+        fun pt(p: Point, y: Double = 0.0) = origin + Offset(
+            (((p.x - centreX) - (p.z - centreZ)) * scale * .72).toFloat(),
+            (((p.x - centreX) + (p.z - centreZ)) * scale * .36 - y * scale * .75).toFloat()
+        )
+        fun path(points: List<Point>, y: Double = 0.0) = Path().apply {
             points.forEachIndexed { i, p ->
-                val q = pt(p)
+                val q = pt(p, y)
                 if (i == 0) moveTo(q.x, q.y) else lineTo(q.x, q.y)
             }
             close()
+        }
+        fun face(points: List<Pair<Point, Double>>) = Path().apply {
+            points.forEachIndexed { i, (p, y) ->
+                val q = pt(p, y)
+                if (i == 0) moveTo(q.x, q.y) else lineTo(q.x, q.y)
+            }
+            close()
+        }
+        fun drawBox(fp: List<Point>, height: Double, fill: Color, stroke: Color) {
+            if (fp.size < 4) return
+            val h = height.coerceIn(.08, 4.0)
+            fp.indices.forEach { i ->
+                val next = (i + 1) % fp.size
+                val side = face(listOf(fp[i] to 0.0, fp[next] to 0.0, fp[next] to h, fp[i] to h))
+                drawPath(side, fill.copy(alpha = .56f))
+                drawPath(side, stroke.copy(alpha = .68f), style = Stroke(1f))
+            }
+            val top = path(fp, h)
+            drawPath(top, fill.copy(alpha = .94f))
+            drawPath(top, stroke, style = Stroke(1.3f))
         }
 
         // Background Grid (0.5m)
         for (x in floor(minX * 2).toInt()..ceil(maxX * 2).toInt()) drawLine(Color(0xFFE2E8E3), pt(Point(x / 2.0, minZ)), pt(Point(x / 2.0, maxZ)), 1f)
         for (z in floor(minZ * 2).toInt()..ceil(maxZ * 2).toInt()) drawLine(Color(0xFFE2E8E3), pt(Point(minX, z / 2.0)), pt(Point(maxX, z / 2.0)), 1f)
 
-        // Walls
+        // Captured walls extruded to their measured height.
         room.walls.forEach {
             val e = wallEnds(it)
-            drawLine(ForestDark, pt(e[0]), pt(e[1]), 4.5f)
+            val h = it.dimensions.height.coerceIn(.4, 4.0)
+            val wallFace = face(listOf(e[0] to 0.0, e[1] to 0.0, e[1] to h, e[0] to h))
+            drawPath(wallFace, Forest.copy(alpha = .18f))
+            drawPath(wallFace, ForestDark, style = Stroke(1.7f))
         }
 
-        // Openings (doors/windows)
+        // Door/window surfaces.
         room.openings.forEach {
             val e = wallEnds(it)
-            drawLine(OpeningGold, pt(e[0]), pt(e[1]), 5f)
+            val h = it.dimensions.height.coerceIn(.4, 3.2)
+            val openingFace = face(listOf(e[0] to 0.0, e[1] to 0.0, e[1] to h, e[0] to h))
+            drawPath(openingFace, OpeningGold.copy(alpha = .34f))
+            drawPath(openingFace, OpeningGold, style = Stroke(2f))
         }
 
-        // Recognized Furniture Objects
-        room.objects.forEach {
-            val p = path(footprint(it.dimensions, it.pose))
-            drawPath(p, ObjectGrey)
-            drawPath(p, ObjectGreyBorder, style = Stroke(1.2f))
+        // Recognized furniture as dimensionally scaled 3D boxes.
+        room.objects.sortedBy { it.pose.x + it.pose.z }.forEach {
+            drawBox(footprint(it.dimensions, it.pose), it.dimensions.height, ObjectGrey, ObjectGreyBorder)
         }
 
         fun label(text: String, x: Float, y: Float) {
             drawText(textMeasurer, text, topLeft = Offset(x, y), style = TextStyle(color = Forest, fontSize = 11.sp, fontWeight = FontWeight.Normal))
         }
 
-        // Selected Candidate Preview Chair
+        // Selected candidate as a highlighted 3D volume.
         if (d != null) {
-            val p = path(footprint(d, pose))
-            drawPath(p, Forest.copy(alpha = .18f))
-            drawPath(p, Forest, style = Stroke(3f))
+            val fp = footprint(d, pose)
+            drawBox(fp, d.height, Forest.copy(alpha = .58f), Forest)
 
             // Direction arrow line
-            val centre = pt(Point(pose.x, pose.z))
-            val end = pt(Point(pose.x + cos(pose.yaw) * d.width / 2, pose.z + sin(pose.yaw) * d.width / 2))
+            val centre = pt(Point(pose.x, pose.z), d.height + .08)
+            val end = pt(Point(pose.x + cos(pose.yaw) * d.width / 2, pose.z + sin(pose.yaw) * d.width / 2), d.height + .08)
             drawLine(Forest, centre, end, 2f)
 
             val wCm = (d.width * 100).roundToInt()
             val dCm = (d.depth * 100).roundToInt()
-            label("$wCm × $dCm cm", centre.x - 40, centre.y - 20)
+            val hCm = (d.height * 100).roundToInt()
+            label("$wCm × $dCm × $hCm cm", centre.x - 45, centre.y - 20)
         }
 
-        // Scale bar
-        drawLine(Forest, Offset(14f, size.height - 14), Offset(14f + scale, size.height - 14), 2.5f)
-        label("1 m", 14f, size.height - 26)
+        // Projected one-metre scale and explicit view label.
+        val scaleStart = pt(Point(minX, maxZ))
+        val scaleEnd = pt(Point(minX + 1, maxZ))
+        drawLine(Forest, scaleStart, scaleEnd, 2.5f)
+        label("1 m", (scaleStart.x + scaleEnd.x) / 2 - 10, (scaleStart.y + scaleEnd.y) / 2 + 6)
+        label("3D ROOM PREVIEW", size.width - 118, 10f)
     }
 }
 

@@ -19,6 +19,9 @@ import kotlinx.serialization.Serializable
     val objects: List<RoomElement> = emptyList(), val boundary: List<Point> = emptyList(),
     val boundaryComplete: Boolean = false, val savedDemo: Boolean = false
 )
+@Serializable enum class ProductProvenance { FIXTURE, LIVE, SAVED_LIVE }
+@Serializable enum class ScanQuality { COMPLETE, PARTIAL, UNUSABLE }
+
 @Serializable enum class EvidenceStatus { SUPPORTED, UNSUPPORTED, UNKNOWN }
 @Serializable data class Feature(val name: String, val status: EvidenceStatus, val source: String = "")
 @Serializable data class SizeEvidence(val size: Dimensions, val source: String, val origin: String = "listing", val kind: String = "assembled", val unit: String = "m")
@@ -28,7 +31,8 @@ import kotlinx.serialization.Serializable
     val retrievedAt: String, val variant: String? = null, val seller: String? = null,
     val dimensions: SizeEvidence? = null, val features: List<Feature> = emptyList(),
     val delivery: String? = null, val availability: String? = null,
-    val issues: List<String> = emptyList(), val source: String = "", val savedDemo: Boolean = false
+    val issues: List<String> = emptyList(), val source: String = "", val savedDemo: Boolean = false,
+    val provenance: ProductProvenance = if (savedDemo) ProductProvenance.FIXTURE else ProductProvenance.LIVE
 )
 @Serializable data class Preferences(
     val category: String = "chair", val budget: Double? = null, val currency: String = "AED",

@@ -119,21 +119,28 @@ final class ScanSession: NSObject, RoomCaptureViewDelegate {
         captureView.captureSession.stop()
     }
 
-    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
+    var shouldAcceptCallback: Bool {
         guard !isCancelled, !isCompleted, let controller = controller, controller.activeSessionId == id else {
+            return false
+        }
+        return true
+    }
+
+    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
+        guard shouldAcceptCallback else {
             NSLog("[RoomPlan Lifecycle] Session \(id) shouldPresent rejected (cancelled, completed, or superseded)")
             return false
         }
-        return controller.session(self, shouldPresent: roomDataForProcessing, error: error)
+        return controller?.session(self, shouldPresent: roomDataForProcessing, error: error) ?? false
     }
 
     func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
-        guard !isCancelled, !isCompleted, let controller = controller, controller.activeSessionId == id else {
+        guard shouldAcceptCallback else {
             NSLog("[RoomPlan Lifecycle] Session \(id) didPresent ignored (cancelled, completed, or superseded)")
             return
         }
         isCompleted = true
-        controller.session(self, didPresent: processedResult, error: error)
+        controller?.session(self, didPresent: processedResult, error: error)
     }
 }
 

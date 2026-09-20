@@ -23,16 +23,25 @@ struct RetailerStatus: Equatable {
 
 final class RetailerService {
     private let transport: HTTPTransport
+    var onDiagnostic: ((String) -> Void)? = nil
 
     init(transport: HTTPTransport = URLSessionTransport()) {
         self.transport = transport
     }
 
+    /// Case-insensitive chair matching across English and Arabic terms.
+    static func isChairMatch(title: String, content: String) -> Bool {
+        let combined = title + " " + content
+        return combined.range(of: "chair|كرسي", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     func search(
         store: Retailer,
         request: Preferences,
-        tavilyKey: String
+        tavilyKey: String,
+        onDiagnostic: ((String) -> Void)? = nil
     ) async throws -> [Listing] {
+        let diag = onDiagnostic ?? self.onDiagnostic
         guard !Task.isCancelled else { throw CancellationError() }
         let trimmedKey = tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
@@ -69,21 +78,37 @@ final class RetailerService {
 
         let (searchData, searchResp) = try await transport.send(request: searchReq)
         guard (200...299).contains(searchResp.statusCode) else {
+            diag?("\(store.label): Tavily search returned HTTP \(searchResp.statusCode)")
             throw NSError(domain: "RoomWise", code: searchResp.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tavily search HTTP \(searchResp.statusCode)"])
         }
 
         guard let searchJson = try JSONSerialization.jsonObject(with: searchData) as? [String: Any],
               let results = searchJson["results"] as? [[String: Any]] else {
+            diag?("\(store.label): Tavily search returned unparseable JSON")
+            return []
+        }
+
+        if results.isEmpty {
+            diag?("\(store.label): Tavily search returned 0 candidates")
             return []
         }
 
         var candidateListings: [Listing] = []
         for item in results {
-            guard let url = item["url"] as? String, store.accepts(url: url) else { continue }
-            guard let title = item["title"] as? String, !title.isEmpty else { continue }
+            guard let url = item["url"] as? String else { continue }
+            guard store.accepts(url: url) else {
+                diag?("\(store.label): URL rejected (not a valid product page): \(url)")
+                continue
+            }
+            guard let title = item["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                diag?("\(store.label): Candidate skipped (missing title)")
+                continue
+            }
             let content = (item["content"] as? String) ?? ""
-            let combined = title + " " + content
-            guard combined.range(of: "chair|كرسي", options: .regularExpression) != nil else { continue }
+            guard Self.isChairMatch(title: title, content: content) else {
+                diag?("\(store.label): Candidate skipped (not a chair match): \"\(title.prefix(60))\"")
+                continue
+            }
 
             var imageUrl: String? = nil
             if let images = item["images"] as? [Any], let first = images.first {
@@ -105,14 +130,17 @@ final class RetailerService {
             if candidateListings.count >= 2 { break }
         }
 
+        diag?("\(store.label): \(candidateListings.count) verified product candidates found")
         return candidateListings
     }
 
     func extract(
         listing: Listing,
         request: Preferences,
-        tavilyKey: String
+        tavilyKey: String,
+        onDiagnostic: ((String) -> Void)? = nil
     ) async throws -> Product? {
+        let diag = onDiagnostic ?? self.onDiagnostic
         guard !Task.isCancelled else { throw CancellationError() }
         let trimmedKey = tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
@@ -133,6 +161,7 @@ final class RetailerService {
 
         let (extData, extResp) = try await transport.send(request: extractReq)
         guard (200...299).contains(extResp.statusCode) else {
+            diag?("\(listing.retailer.label): Tavily extract returned HTTP \(extResp.statusCode) for \(listing.url)")
             throw NSError(domain: "RoomWise", code: extResp.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tavily extract HTTP \(extResp.statusCode)"])
         }
 
@@ -140,38 +169,70 @@ final class RetailerService {
               let extResults = extJson["results"] as? [[String: Any]],
               let rawText = extResults.first?["raw_content"] as? String,
               !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            diag?("\(listing.retailer.label): Tavily extract returned empty content for \(listing.url)")
             return nil
         }
 
         let retrievedAt = ISO8601DateFormatter().string(from: Date())
-        return ProductExtractionKt.extractProduct(
+        let product = ProductExtractionKt.extractProduct(
             listing: listing,
             text: rawText,
             request: request,
             retrievedAt: retrievedAt
         )
+
+        // Ensure product is marked as LIVE provenance
+        let liveProduct = product.doCopy(
+            id: product.id,
+            retailer: product.retailer,
+            title: product.title,
+            url: product.url,
+            imageUrl: product.imageUrl,
+            price: product.price,
+            currency: product.currency,
+            retrievedAt: product.retrievedAt,
+            variant: product.variant,
+            seller: product.seller,
+            dimensions: product.dimensions,
+            features: product.features,
+            delivery: product.delivery,
+            availability: product.availability,
+            issues: product.issues,
+            source: product.source,
+            savedDemo: false,
+            provenance: ProductProvenance.live
+        )
+
+        if liveProduct.previewSize() == nil {
+            diag?("\(listing.retailer.label): Extracted product has missing/unverified dimensions: \"\(liveProduct.title.prefix(50))\"")
+        } else {
+            diag?("\(listing.retailer.label): Extracted product with verified dimensions: \"\(liveProduct.title.prefix(50))\"")
+        }
+
+        return liveProduct
     }
 
     func searchAndExtract(
         store: Retailer,
         request: Preferences,
-        tavilyKey: String
+        tavilyKey: String,
+        onDiagnostic: ((String) -> Void)? = nil
     ) async throws -> [Product] {
         guard !Task.isCancelled else { throw CancellationError() }
-        let listings = try await search(store: store, request: request, tavilyKey: tavilyKey)
+        let listings = try await search(store: store, request: request, tavilyKey: tavilyKey, onDiagnostic: onDiagnostic)
         guard !listings.isEmpty else { return [] }
 
         var products: [Product] = []
         for listing in listings {
             guard !Task.isCancelled else { throw CancellationError() }
             do {
-                if let product = try await extract(listing: listing, request: request, tavilyKey: tavilyKey) {
+                if let product = try await extract(listing: listing, request: request, tavilyKey: tavilyKey, onDiagnostic: onDiagnostic) {
                     products.append(product)
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                NSLog("[RetailerService] Failed to extract listing \(listing.url): \(error.localizedDescription)")
+                onDiagnostic?("\(store.label): Extraction failed for \(listing.url): \(error.localizedDescription)")
             }
         }
         return products

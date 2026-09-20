@@ -6,16 +6,52 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.*
+import java.io.File
+
+private fun loadLaptopLocalCredentials(): Map<String, String> {
+    val candidates = listOfNotNull(
+        System.getProperty("roomwise.config")?.takeIf { it.isNotBlank() }?.let(::File),
+        System.getenv("ROOMWISE_CONFIG_PATH")?.takeIf { it.isNotBlank() }?.let(::File),
+        File(System.getProperty("user.dir"), "config.local.properties"),
+        System.getProperty("user.home")?.let { File(it, "RoomWise/config.local.properties") }
+    ).distinctBy { it.absolutePath }
+    val file = candidates.firstOrNull { it.isFile } ?: return emptyMap()
+    return runCatching {
+        file.useLines { lines ->
+            lines.map(String::trim)
+                .filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
+                .mapNotNull { line ->
+                    val (rawKey, rawValue) = line.split('=', limit = 2)
+                    val key = rawKey.trim()
+                    val value = rawValue.trim().removeSurrounding("\"").removeSurrounding("'").trim()
+                    if (key in setOf("OPENAI_API_KEY", "TAVILY_API_KEY") && value.isNotEmpty()) key to value else null
+                }
+                .toMap()
+        }
+    }.getOrDefault(emptyMap())
+}
 
 class RuntimeConfig {
-    var provider by mutableStateOf(System.getenv("FITCHECK_PROVIDER")?.trim()?.takeIf { it.isNotEmpty() } ?: "fixture")
-    var model by mutableStateOf(System.getenv("FITCHECK_MODEL")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
-    var llmKey by mutableStateOf(System.getenv("FITCHECK_LLM_KEY")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
-    var tavilyKey by mutableStateOf(System.getenv("FITCHECK_TAVILY_KEY")?.trim()?.takeIf { it.isNotEmpty() } ?: "")
+    private val localCredentials = loadLaptopLocalCredentials()
+    private val initialLlmKey = System.getenv("FITCHECK_LLM_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localCredentials["OPENAI_API_KEY"].orEmpty()
+    var provider by mutableStateOf(
+        System.getenv("FITCHECK_PROVIDER")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (initialLlmKey.isNotEmpty()) "openai" else "fixture"
+    )
+    var model by mutableStateOf(
+        System.getenv("FITCHECK_MODEL")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (provider == "openai") "gpt-4o" else ""
+    )
+    var llmKey by mutableStateOf(initialLlmKey)
+    var tavilyKey by mutableStateOf(
+        System.getenv("FITCHECK_TAVILY_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localCredentials["TAVILY_API_KEY"].orEmpty()
+    )
 }
 @Composable fun ConnectionDialog(c:RuntimeConfig,dismiss:()->Unit) {
     AlertDialog(onDismissRequest=dismiss,title={Text("Desktop connections")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("Keys are for shopping features only. Enter privately here; values stay in memory until the app closes. No keys are loaded automatically.")
+        Text("Keys are for shopping features only. Environment values take precedence; otherwise this demo loads the repository's tracked config.local.properties file. Keys are not bundled into Release iOS builds.")
         OutlinedTextField(c.provider,{c.provider=it.trim()},label={Text("LLM provider: fixture / openai / anthropic")})
         OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Provider model ID (e.g. gpt-4o or claude-3-5-sonnet-20241022)")})
         OutlinedTextField(c.llmKey,{c.llmKey=it},label={Text("Application LLM key")},visualTransformation=PasswordVisualTransformation())

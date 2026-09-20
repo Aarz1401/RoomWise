@@ -6,6 +6,6 @@
 xcuserdata/
 .env*
 !.env.example
-config.local.properties
+iosApp/Generated/
 *.log
 .tools/

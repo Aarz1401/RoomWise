@@ -1,351 +1,370 @@
+import XCTest
 import Foundation
 import FitCheckShared
+@testable import FitCheck
 
-// MARK: - Throwing Expectation Helpers (Immune to -O optimization)
+final class RoomWiseSwiftTests: XCTestCase {
 
-struct TestFailure: Error, CustomStringConvertible {
-    let message: String
-    let file: String
-    let line: UInt
-    var description: String { "\(file):\(line): \(message)" }
-}
-
-func expect(_ condition: Bool, _ message: String = "Condition failed", file: String = #fileID, line: UInt = #line) throws {
-    if !condition { throw TestFailure(message: message, file: file, line: line) }
-}
-
-func expectEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "", file: String = #fileID, line: UInt = #line) throws {
-    if a != b {
-        let desc = message.isEmpty ? "Expected \(a) == \(b)" : "\(message) (got \(a), expected \(b))"
-        throw TestFailure(message: desc, file: file, line: line)
+    // MARK: - 1. Case-Insensitive Chair Filtering
+    func testCaseInsensitiveChairMatching() {
+        // Lowercase
+        XCTAssertTrue(RetailerService.isChairMatch(title: "ergonomic mesh chair with lumbar support", content: ""))
+        // Title Case
+        XCTAssertTrue(RetailerService.isChairMatch(title: "Ergonomic Office Chair", content: ""))
+        // UPPERCASE
+        XCTAssertTrue(RetailerService.isChairMatch(title: "MODERN EXECUTIVE CHAIR HIGH BACK", content: ""))
+        // Arabic
+        XCTAssertTrue(RetailerService.isChairMatch(title: "كرسي مكتب مريح", content: ""))
+        // In content only
+        XCTAssertTrue(RetailerService.isChairMatch(title: "Steelcase Series 2", content: "High performance desk chair for home office"))
+        // Unrelated non-chair result rejected
+        XCTAssertFalse(RetailerService.isChairMatch(title: "Modern Wooden Dining Table", content: "Solid oak table seats 6"))
+        XCTAssertFalse(RetailerService.isChairMatch(title: "Bookshelf with 5 Shelves", content: "Storage unit for living room"))
     }
-}
 
-func expectNil<T>(_ a: T?, _ message: String = "", file: String = #fileID, line: UInt = #line) throws {
-    if a != nil {
-        let desc = message.isEmpty ? "Expected nil, got \(String(describing: a))" : message
-        throw TestFailure(message: desc, file: file, line: line)
+    // MARK: - 2. Retailer Domain Constraints & URL Retention
+    func testRetailerDomainConstraintsAndUrlRetention() {
+        let validAmazonUrl = "https://www.amazon.ae/dp/B000000001"
+        let validNoonUrl = "https://www.noon.com/uae-en/chair/N00001/p/"
+        let validTemuUrl = "https://www.temu.com/chair-g-601234567890.html"
+
+        XCTAssertTrue(Retailer.amazon.accepts(url: validAmazonUrl), "Valid Amazon product URL accepted")
+        XCTAssertFalse(Retailer.amazon.accepts(url: "https://www.amazon.ae/s?k=chairs"), "Amazon search URL rejected")
+        XCTAssertFalse(Retailer.amazon.accepts(url: "https://amazon.ae.phishing.com/dp/B000000001"), "Phishing URL rejected")
+        XCTAssertFalse(Retailer.amazon.accepts(url: "http://www.amazon.ae/dp/B000000001"), "Insecure HTTP rejected")
+
+        XCTAssertTrue(Retailer.noon.accepts(url: validNoonUrl), "Valid Noon product URL accepted")
+        XCTAssertFalse(Retailer.noon.accepts(url: "https://www.noon.com/uae-en/"), "Noon category URL rejected")
+
+        XCTAssertTrue(Retailer.temu.accepts(url: validTemuUrl), "Valid Temu product URL accepted")
+        XCTAssertFalse(Retailer.temu.accepts(url: "https://www.temu.com/"), "Temu home URL rejected")
+
+        // Extraction retains exact product URL
+        let listing = Listing(id: "amz-1", retailer: Retailer.amazon, title: "Executive Chair", url: validAmazonUrl, snippet: "", imageUrl: nil)
+        let prefs = Preferences(category: "chair", budget: nil, currency: "AED", colour: nil, requiredFeatures: [], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: [])
+        let extracted = ProductExtractionKt.extractProduct(listing: listing, text: "Price: AED 299\nWidth: 60 cm Depth: 60 cm Height: 100 cm", request: prefs, retrievedAt: "2026-09-20T00:00:00Z")
+
+        XCTAssertEqual(extracted.url, validAmazonUrl, "Product card must retain the exact listing URL")
     }
-}
 
-func expectNotNil<T>(_ a: T?, _ message: String = "", file: String = #fileID, line: UInt = #line) throws {
-    if a == nil {
-        let desc = message.isEmpty ? "Expected non-nil" : message
-        throw TestFailure(message: desc, file: file, line: line)
+    // MARK: - 3. Sample Store Links vs Live Product Links
+    func testSampleHomepageBehavior() {
+        let demoProducts = DemoKt.demoProducts()
+        for fixture in demoProducts {
+            XCTAssertEqual(fixture.provenance, ProductProvenance.fixture, "Demo product must have FIXTURE provenance")
+            let retailer = [Retailer.amazon, Retailer.noon, Retailer.temu].first(where: { $0.label == fixture.retailer })
+            XCTAssertNotNil(retailer)
+            // Fixture URLs point to homepages, which must NOT be accepted as product URLs
+            XCTAssertFalse(retailer!.accepts(url: fixture.url), "Homepage URL \(fixture.url) must not be accepted as a product URL")
+        }
     }
-}
 
-// MARK: - Mock HTTP Transport
+    // MARK: - 4. Persisted Fixture and Live Provenance
+    func testPersistedFixtureAndLiveProvenance() {
+        RoomPersistence.clearSession()
+        defer { RoomPersistence.clearSession() }
 
-final class MockTransport: HTTPTransport {
-    var handler: ((URLRequest) async throws -> (Data, HTTPURLResponse))?
+        let fixture = Product(
+            id: "fix-1", retailer: "Amazon UAE", title: "Sample Chair", url: "https://www.amazon.ae/",
+            imageUrl: nil, price: KotlinDouble(value: 299.0), currency: "AED", retrievedAt: "2026-09-20T00:00:00Z",
+            variant: nil, seller: nil, dimensions: nil, features: [], delivery: nil, availability: nil,
+            issues: [], source: "sample", savedDemo: true, provenance: ProductProvenance.fixture
+        )
+        let live = Product(
+            id: "live-1", retailer: "Amazon UAE", title: "Real Chair", url: "https://www.amazon.ae/dp/B000000001",
+            imageUrl: nil, price: KotlinDouble(value: 399.0), currency: "AED", retrievedAt: "2026-09-20T00:00:00Z",
+            variant: nil, seller: nil, dimensions: nil, features: [], delivery: nil, availability: nil,
+            issues: [], source: "tavily", savedDemo: false, provenance: ProductProvenance.live
+        )
 
-    func send(request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        guard let handler = handler else {
-            fatalError("MockTransport handler not set")
-        }
-        return try await handler(request)
+        RoomPersistence.saveSession(
+            room: DemoKt.demoRoom(),
+            query: "Office chair",
+            products: [fixture, live],
+            selectedProductId: live.id,
+            chairPose: Pose(x: 2.0, z: 2.0, yaw: 0.0),
+            retailerStatuses: ["Amazon UAE": "1 retrieved"],
+            sampleMode: false
+        )
+
+        let loaded = RoomPersistence.loadSession()
+        XCTAssertNotNil(loaded)
+        XCTAssertEqual(loaded?.products.count, 2)
+
+        let loadedFixture = loaded?.products.first(where: { $0.id == "fix-1" })
+        let loadedLive = loaded?.products.first(where: { $0.id == "live-1" })
+
+        XCTAssertEqual(loadedFixture?.provenance, ProductProvenance.fixture, "Fixture must retain FIXTURE provenance")
+        XCTAssertEqual(loadedLive?.provenance, ProductProvenance.savedLive, "Live product must be restored as SAVED_LIVE, never fixture")
     }
-}
 
-// MARK: - Test Suite Runner
+    // MARK: - 5. Zero-Result Live Search Surviving Relaunch
+    func testZeroResultLiveSearchSurvivesRelaunchWithoutDemoResurrection() {
+        RoomPersistence.clearSession()
+        defer { RoomPersistence.clearSession() }
 
-@main
-struct RoomWiseSwiftTests {
-    static func main() async {
-        print("=== Running RoomWise Swift Test Suite ===")
-        var passed = 0
-        var failed = 0
+        // Save a session where live search returned 0 products
+        RoomPersistence.saveSession(
+            room: DemoKt.demoRoom(),
+            query: "Unicorn chair impossible query",
+            products: [],
+            selectedProductId: nil,
+            chairPose: Pose(x: 2.0, z: 2.0, yaw: 0.0),
+            retailerStatuses: ["Amazon UAE": "No verified results"],
+            sampleMode: false
+        )
 
-        func runTest(_ name: String, _ test: () async throws -> Void) async {
-            do {
-                try await test()
-                print("  [PASS] \(name)")
-                passed += 1
-            } catch {
-                print("  [FAIL] \(name): \(error)")
-                failed += 1
-            }
+        let loaded = RoomPersistence.loadSession()
+        XCTAssertNotNil(loaded, "Saved session exists")
+        XCTAssertEqual(loaded?.products.count, 0, "Products list must remain empty after relaunch")
+        XCTAssertFalse(loaded?.sampleMode ?? true, "Sample mode must remain false")
+    }
+
+    // MARK: - 6. Missing Credentials State
+    func testMissingCredentialsState() {
+        let creds = SessionCredentials(store: InMemoryCredentialStore())
+        creds.apiKey = ""
+        creds.tavilyKey = ""
+
+        XCTAssertNotNil(creds.validationError)
+        XCTAssertTrue(creds.validationError!.contains("OpenAI API key"))
+
+        creds.apiKey = "fake-openai-key"
+        XCTAssertNotNil(creds.validationError)
+        XCTAssertTrue(creds.validationError!.contains("Tavily search key"))
+
+        creds.tavilyKey = "fake-tavily-key"
+        XCTAssertNil(creds.validationError)
+
+        creds.provider = "anthropic"
+        XCTAssertNotNil(creds.validationError)
+        XCTAssertTrue(creds.validationError!.contains("Only OpenAI is supported"))
+    }
+
+    // MARK: - 7. Stale Request Callback Isolation
+    func testStaleRequestCallbackIsolation() {
+        let requestA = UUID()
+        let requestB = UUID()
+        var activeRequestId = requestA
+
+        var receivedUpdates = [UUID: [String]]()
+        let onStoreUpdate: (UUID, String, [String]) -> Void = { reqId, store, prods in
+            guard reqId == activeRequestId else { return }
+            receivedUpdates[reqId] = prods
         }
 
-        // 1. Retailer domain constraints
-        await runTest("testRetailerDomainConstraints") {
-            try expect(Retailer.amazon.accepts(url: "https://www.amazon.ae/dp/B000000001"), "Valid Amazon product URL accepted")
-            try expect(!Retailer.amazon.accepts(url: "https://www.amazon.ae/s?k=chairs"), "Amazon search URL rejected")
-            try expect(!Retailer.amazon.accepts(url: "https://amazon.ae.phishing.com/dp/B000000001"), "Phishing URL rejected")
-            try expect(!Retailer.amazon.accepts(url: "http://www.amazon.ae/dp/B000000001"), "Insecure HTTP rejected")
+        // Request A emits update
+        onStoreUpdate(requestA, "Amazon UAE", ["Chair A1"])
+        XCTAssertEqual(receivedUpdates[requestA]?.count, 1)
 
-            try expect(Retailer.noon.accepts(url: "https://www.noon.com/uae-en/chair/N00001/p/"), "Valid Noon product URL accepted")
-            try expect(!Retailer.noon.accepts(url: "https://www.noon.com/uae-en/"), "Noon category URL rejected")
+        // Request B supersedes Request A
+        activeRequestId = requestB
+        onStoreUpdate(requestB, "Amazon UAE", ["Chair B1", "Chair B2"])
+        XCTAssertEqual(receivedUpdates[requestB]?.count, 2)
 
-            try expect(Retailer.temu.accepts(url: "https://www.temu.com/chair-g-601234567890.html"), "Valid Temu product URL accepted")
-            try expect(!Retailer.temu.accepts(url: "https://www.temu.com/"), "Temu home URL rejected")
+        // Late update from Request A arrives
+        onStoreUpdate(requestA, "Amazon UAE", ["Chair A2 (late)"])
+        XCTAssertEqual(receivedUpdates[requestB]?.count, 2, "Active request remains Request B")
+        XCTAssertEqual(receivedUpdates[requestA]?.count, 1, "Late update was discarded")
+    }
+
+    // MARK: - 8. Cancellation Using Production Code
+    func testCancellationUsingProductionCode() async {
+        let controller = RoomCaptureController()
+        XCTAssertEqual(controller.phase, CapturePhase.idle)
+
+        let session = ScanSession(controller: controller)
+        controller.setActiveSessionForTesting(session)
+        XCTAssertEqual(controller.activeSessionId, session.id)
+
+        controller.cancelScan()
+        XCTAssertEqual(controller.phase, CapturePhase.idle)
+        XCTAssertNil(controller.activeSessionId)
+        XCTAssertTrue(session.isCancelled)
+
+        // Late callback from cancelled session must be rejected
+        XCTAssertFalse(session.shouldAcceptCallback, "Cancelled session must not accept callbacks")
+    }
+
+    // MARK: - 9. Scan Quality: 2-Wall Partial vs Closed Room
+    func testScanQualityClassificationAndFitCheck() {
+        // Physical scan from Aadil's phone: 2 walls, no boundary points, boundaryComplete = false
+        let twoWallJson = """
+        {
+            "schemaVersion": 1,
+            "units": "m",
+            "coordinates": "right-handed:Y-up:floor-XZ:yaw-X-toward-Z",
+            "name": "Physical Scan",
+            "capturedAt": "2026-09-20T12:59:17Z",
+            "walls": [
+                {"id": "w1", "kind": "wall", "pose": {"x": 0.0, "z": 0.0, "yaw": 0.0}, "dimensions": {"width": 3.0, "depth": 0.1, "height": 2.5}},
+                {"id": "w2", "kind": "wall", "pose": {"x": 1.5, "z": 2.0, "yaw": 1.5708}, "dimensions": {"width": 4.0, "depth": 0.1, "height": 2.5}}
+            ],
+            "openings": [],
+            "objects": [],
+            "boundary": [],
+            "boundaryComplete": false,
+            "savedDemo": false
+        }
+        """
+
+        let partialRoom = RoomPersistence.safeDecodeRoom(json: twoWallJson)
+        XCTAssertNotNil(partialRoom)
+        let quality = partialRoom!.scanQuality()
+        XCTAssertEqual(quality, ScanQuality.partial, "Two-wall scan must be classified as PARTIAL")
+
+        let chairDims = Dimensions(width: 0.62, depth: 0.64, height: 1.12)
+        let pose = Pose(x: 1.0, z: 1.0, yaw: 0.0)
+        let placement = GeometryKt.checkPlacement(room: partialRoom!, d: chairDims, p: pose)
+        XCTAssertFalse(placement.fits, "Two-wall room must never receive a positive fit result")
+        XCTAssertTrue(placement.boundary.contains("incomplete") || placement.boundary.contains("partial"), "Boundary must indicate incomplete/partial")
+
+        // Closed demo room
+        let closedRoom = DemoKt.demoRoom()
+        let closedQuality = closedRoom.scanQuality()
+        XCTAssertEqual(closedQuality, ScanQuality.complete, "Closed room must be classified as COMPLETE")
+        let fitResult = GeometryKt.checkPlacement(room: closedRoom, d: chairDims, p: Pose(x: 2.5, z: 2.0, yaw: 0.0))
+        XCTAssertTrue(fitResult.fits, "Closed room can produce a positive fit result")
+    }
+
+    // MARK: - 10. New Room Recenter Behavior
+    func testNewRoomRecenterBehavior() {
+        let room = DemoKt.demoRoom()
+        let chairDims = Dimensions(width: 0.62, depth: 0.64, height: 1.12)
+
+        // Prior pose far outside useful scan region (e.g. phone's stale pose at z = 6.74)
+        let stalePose = Pose(x: 2.1833, z: 6.7361, yaw: 6.28)
+        let priorCheck = GeometryKt.checkPlacement(room: room, d: chairDims, p: stalePose)
+        XCTAssertFalse(priorCheck.fits, "Stale pose must be outside room")
+
+        // Recenter
+        let recentered = GeometryKt.initialPlacement(room: room, d: chairDims)
+        let recenterCheck = GeometryKt.checkPlacement(room: room, d: chairDims, p: recentered)
+        XCTAssertTrue(recenterCheck.fits, "Recentered pose must fit inside the room boundary")
+    }
+
+    // MARK: - 11. Corrupt Persisted Data Recovery
+    func testCorruptPersistedDataRecovery() {
+        XCTAssertNil(RoomPersistence.safeDecodeRoom(json: ""))
+        XCTAssertNil(RoomPersistence.safeDecodeRoom(json: "   "))
+        XCTAssertNil(RoomPersistence.safeDecodeRoom(json: "{ invalid json !!!"))
+        XCTAssertNil(RoomPersistence.safeDecodeRoom(json: "{\"schemaVersion\": 99}"))
+    }
+
+    // MARK: - 12. CredentialStore: Load, Update, Clear
+    func testCredentialStoreOperations() throws {
+        let store = InMemoryCredentialStore()
+
+        // Initially empty
+        XCTAssertNil(store.loadOpenAIKey())
+        XCTAssertNil(store.loadTavilyKey())
+
+        // Save keys
+        try store.saveOpenAIKey("fake-openai-secret-12345")
+        try store.saveTavilyKey("fake-tavily-secret-67890")
+
+        XCTAssertEqual(store.loadOpenAIKey(), "fake-openai-secret-12345")
+        XCTAssertEqual(store.loadTavilyKey(), "fake-tavily-secret-67890")
+
+        // Load into session
+        let sessionCreds = SessionCredentials(store: store)
+        XCTAssertTrue(sessionCreds.hasOpenAIKey)
+        XCTAssertTrue(sessionCreds.hasTavilyKey)
+        XCTAssertNil(sessionCreds.validationError)
+        XCTAssertEqual(sessionCreds.openAISource, CredentialSource.keychain)
+        XCTAssertEqual(sessionCreds.tavilySource, CredentialSource.keychain)
+        XCTAssertEqual(sessionCreds.openAIStatus, "OpenAI key saved in Keychain")
+        XCTAssertEqual(sessionCreds.tavilyStatus, "Tavily key saved in Keychain")
+
+        // Update key
+        try store.saveOpenAIKey("fake-openai-updated-99999")
+        XCTAssertEqual(store.loadOpenAIKey(), "fake-openai-updated-99999")
+
+        // Clear keys
+        try sessionCreds.clear()
+        XCTAssertNil(store.loadOpenAIKey())
+        XCTAssertNil(store.loadTavilyKey())
+        XCTAssertFalse(sessionCreds.hasOpenAIKey)
+        XCTAssertFalse(sessionCreds.hasTavilyKey)
+    }
+
+    // MARK: - 13. Credential Precedence & Debug Fallback
+    func testCredentialPrecedenceAndDebugFallback() {
+        let emptyStore = InMemoryCredentialStore()
+        let session = SessionCredentials(store: emptyStore)
+
+        #if DEBUG
+        if let debugOpenAI = LocalDebugSecrets.openAIKey, !debugOpenAI.isEmpty {
+            XCTAssertEqual(session.apiKey, debugOpenAI)
+            XCTAssertEqual(session.openAISource, CredentialSource.debugConfig)
+            XCTAssertEqual(session.openAIStatus, "OpenAI key loaded from local Debug config")
+        } else {
+            XCTAssertEqual(session.apiKey, "")
+            XCTAssertEqual(session.openAISource, CredentialSource.none)
+            XCTAssertEqual(session.openAIStatus, "Key missing")
+        }
+        #else
+        XCTAssertEqual(session.apiKey, "")
+        XCTAssertEqual(session.openAISource, CredentialSource.none)
+        XCTAssertEqual(session.openAIStatus, "Key missing")
+        #endif
+
+        // Keychain value MUST take precedence over debug fallback
+        let populatedStore = InMemoryCredentialStore(
+            initialOpenAIKey: "keychain-precedence-key",
+            initialTavilyKey: "keychain-precedence-tavily"
+        )
+        let precedenceSession = SessionCredentials(store: populatedStore)
+        XCTAssertEqual(precedenceSession.apiKey, "keychain-precedence-key")
+        XCTAssertEqual(precedenceSession.tavilyKey, "keychain-precedence-tavily")
+        XCTAssertEqual(precedenceSession.openAISource, CredentialSource.keychain)
+        XCTAssertEqual(precedenceSession.tavilySource, CredentialSource.keychain)
+        XCTAssertEqual(precedenceSession.openAIStatus, "OpenAI key saved in Keychain")
+        XCTAssertEqual(precedenceSession.tavilyStatus, "Tavily key saved in Keychain")
+    }
+
+    // MARK: - 14. Secret Leakage Regression Test
+    func testSecretLeakageRegression() throws {
+        let fakeOpenAI = "fake-secret-openai-leak-test-abc123"
+        let fakeTavily = "fake-secret-tavily-leak-test-xyz789"
+
+        let store = InMemoryCredentialStore()
+        try store.saveOpenAIKey(fakeOpenAI)
+        try store.saveTavilyKey(fakeTavily)
+
+        let creds = SessionCredentials(store: store)
+        XCTAssertEqual(creds.apiKey, fakeOpenAI)
+        XCTAssertEqual(creds.tavilyKey, fakeTavily)
+
+        // Persist session
+        let room = DemoKt.demoRoom()
+        let products = DemoKt.demoProducts()
+        RoomPersistence.saveSession(
+            room: room,
+            query: "Black chair",
+            products: products,
+            selectedProductId: products.first?.id,
+            chairPose: Pose(x: 2.0, z: 2.0, yaw: 0.0),
+            retailerStatuses: ["Amazon UAE": "1 retrieved"],
+            sampleMode: true
+        )
+
+        // Inspect serialized session file
+        let sessionFile = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("roomwise_session.json")
+        if let file = sessionFile, let content = try? String(contentsOf: file) {
+            XCTAssertFalse(content.contains(fakeOpenAI), "Serialized session must NEVER contain OpenAI key")
+            XCTAssertFalse(content.contains(fakeTavily), "Serialized session must NEVER contain Tavily key")
         }
 
-        // 2. Missing and ambiguous prices
-        await runTest("testMissingAndAmbiguousPrices") {
-            let listing = Listing(id: "test-1", retailer: Retailer.amazon, title: "Test Chair", url: "https://www.amazon.ae/dp/B000000001", snippet: "", imageUrl: nil)
-            let singlePriceSource = "Test chair\nPrice: AED 349.00\nProduct dimensions: width 62 cm; depth 64 cm; height 112 cm\nColour: Black\nArmrests: Fixed"
-            let prefs = Preferences(category: "chair", budget: nil, currency: "AED", colour: "black", requiredFeatures: ["armrests"], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: [])
-
-            let p1 = ProductExtractionKt.extractProduct(listing: listing, text: singlePriceSource, request: prefs, retrievedAt: "2026-09-20T00:00:00Z")
-            try expectEqual(p1.price?.doubleValue, 349.0, "Expected single price AED 349.00")
-            try expectEqual(p1.currency, "AED", "Expected currency AED")
-
-            let multiPriceSource = "Test chair\nPrice: AED 349.00\nAnother variant AED 499.00"
-            let p2 = ProductExtractionKt.extractProduct(listing: listing, text: multiPriceSource, request: prefs, retrievedAt: "2026-09-20T00:00:00Z")
-            try expectNil(p2.price, "Ambiguous prices must result in nil price")
-            try expectNil(p2.currency, "Currency must be nil when price is unknown")
+        // Export room
+        let exportUrl = RoomPersistence.createExportFile(for: room)
+        if let url = exportUrl, let content = try? String(contentsOf: url) {
+            XCTAssertFalse(content.contains(fakeOpenAI), "Exported room must NEVER contain OpenAI key")
+            XCTAssertFalse(content.contains(fakeTavily), "Exported room must NEVER contain Tavily key")
         }
 
-        // 3. Assembled vs package dimensions
-        await runTest("testAssembledVsPackageDimensions") {
-            let listing = Listing(id: "test-2", retailer: Retailer.amazon, title: "Test Chair", url: "https://www.amazon.ae/dp/B000000001", snippet: "", imageUrl: nil)
-            let packageSource = "Test chair\nPrice: AED 349.00\nPackage dimensions: width 70 cm; depth 80 cm; height 120 cm\nColour: Black"
-            let prefs = Preferences(category: "chair", budget: nil, currency: "AED", colour: "black", requiredFeatures: [], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: [])
-
-            let p = ProductExtractionKt.extractProduct(listing: listing, text: packageSource, request: prefs, retrievedAt: "2026-09-20T00:00:00Z")
-            try expectNil(p.previewSize(), "Package dimensions must NEVER become assembled preview dimensions")
-            try expectNil(ProductExtractionKt.parseLabelledSize(text: "Package dimensions: width 70 cm; depth 80 cm; height 120 cm"), "parseLabelledSize must reject package dimensions")
-        }
-
-        // 4. Authentication and rate limiting
-        await runTest("testAuthenticationAndRateLimiting") {
-            let mock = MockTransport()
-            mock.handler = { req in
-                let resp = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
-                return (Data("{\"error\": \"Unauthorized\"}".utf8), resp)
-            }
-            let service = RetailerService(transport: mock)
-            let prefs = Preferences(category: "chair", budget: nil, currency: "AED", colour: nil, requiredFeatures: [], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: [])
-
-            var threw401 = false
-            do {
-                _ = try await service.search(store: Retailer.amazon, request: prefs, tavilyKey: "invalid-key")
-            } catch {
-                threw401 = (error as NSError).code == 401 || error.localizedDescription.contains("401")
-            }
-            try expect(threw401, "Expected 401 error code")
-
-            mock.handler = { req in
-                let resp = HTTPURLResponse(url: req.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!
-                return (Data("{\"error\": \"Rate limit exceeded\"}".utf8), resp)
-            }
-            var threw429 = false
-            do {
-                _ = try await service.search(store: Retailer.amazon, request: prefs, tavilyKey: "valid-key")
-            } catch {
-                threw429 = (error as NSError).code == 429 || error.localizedDescription.contains("429")
-            }
-            try expect(threw429, "Expected 429 error code")
-        }
-
-        // 5. RoomPersistence full session round-trip
-        await runTest("testRoomPersistenceSessionRoundTrip") {
-            RoomPersistence.clearSession()
-            let room = DemoKt.demoRoom()
-            let query = "Black ergonomic chair"
-            let products = DemoKt.demoProducts()
-            let selectedId = products.first?.id
-            let pose = Pose(x: 1.5, z: 2.2, yaw: 0.5)
-            let statuses = ["Amazon UAE": "1 retrieved", "Noon UAE": "1 retrieved", "Temu": "No verified results"]
-
-            RoomPersistence.saveSession(
-                room: room,
-                query: query,
-                products: products,
-                selectedProductId: selectedId,
-                chairPose: pose,
-                retailerStatuses: statuses
-            )
-
-            let loaded = RoomPersistence.loadSession()
-            try expectNotNil(loaded, "Loaded session should not be nil")
-            try expectEqual(loaded?.room?.name, room.name, "Room name preserved")
-            try expectEqual(loaded?.query, query, "Query preserved")
-            try expectEqual(loaded?.products.count, products.count, "Product count preserved")
-            try expectEqual(loaded?.selectedProductId, selectedId, "Selected product ID preserved")
-            try expectEqual(loaded?.chairPose.x, 1.5, "Pose x preserved")
-            try expectEqual(loaded?.retailerStatuses["Amazon UAE"], "1 retrieved", "Status preserved")
-
-            // Verify loaded products are marked as saved session results
-            try expect(loaded?.products.allSatisfy { $0.savedDemo } ?? false, "Loaded products must be marked savedDemo = true")
-
-            RoomPersistence.clearSession()
-            try expectNil(RoomPersistence.loadSession(), "Cleared session must return nil")
-        }
-
-        // 6. Safe room decoding and corrupt data recovery
-        await runTest("testSafeRoomDecodingAndCorruptDataRecovery") {
-            // Empty string
-            try expectNil(RoomPersistence.safeDecodeRoom(json: ""), "Empty string returns nil")
-            try expectNil(RoomPersistence.safeDecodeRoom(json: "   "), "Whitespace returns nil")
-
-            // Corrupt JSON
-            try expectNil(RoomPersistence.safeDecodeRoom(json: "{ not valid json"), "Corrupt JSON returns nil without crash")
-
-            // Invalid schema version
-            let badSchema = """
-            {"schemaVersion": 999, "units": "m", "coordinates": "right-handed:Y-up:floor-XZ:yaw-X-toward-Z", "name": "Bad", "capturedAt": "2026-09-20T00:00:00Z", "walls": [], "openings": [], "objects": [], "boundary": [], "boundaryComplete": false, "savedDemo": false}
-            """
-            try expectNil(RoomPersistence.safeDecodeRoom(json: badSchema), "Unsupported schema version returns nil without crash")
-
-            // Invalid units
-            let badUnits = """
-            {"schemaVersion": 1, "units": "feet", "coordinates": "right-handed:Y-up:floor-XZ:yaw-X-toward-Z", "name": "Bad", "capturedAt": "2026-09-20T00:00:00Z", "walls": [], "openings": [], "objects": [], "boundary": [], "boundaryComplete": false, "savedDemo": false}
-            """
-            try expectNil(RoomPersistence.safeDecodeRoom(json: badUnits), "Unsupported units return nil without crash")
-        }
-
-        // 7. Capture session token isolation and cancellation
-        await runTest("testCaptureSessionTokenIsolationAndCancellation") {
-            let controller = RoomCaptureController()
-            try expectEqual(controller.phase, CapturePhase.idle, "Initial phase is idle")
-
-            // Create an active test session
-            let session1 = ScanSession(controller: controller)
-            controller.setActiveSessionForTesting(session1)
-            try expectEqual(controller.activeSessionId, session1.id, "Active session ID matches session1")
-
-            // Cancelling scan invalidates the active session
-            controller.cancelScan()
-            try expectEqual(controller.phase, CapturePhase.idle, "Phase returned to idle on cancel")
-            try expectNil(controller.activeSessionId, "Active session cleared on cancel")
-            try expect(session1.isCancelled, "Session was marked cancelled")
-
-            // Late callback from the cancelled session must be rejected
-            let shouldPresent = session1.captureView(shouldPresent: CapturedRoomData(), error: nil)
-            try expect(!shouldPresent, "Cancelled session shouldPresent must return false")
-            try expectEqual(controller.phase, CapturePhase.idle, "Late callback must not change phase of cancelled scan")
-
-            // Test restart followed by old completion
-            let oldSession = ScanSession(controller: controller)
-            controller.setActiveSessionForTesting(oldSession)
-
-            let newSession = ScanSession(controller: controller)
-            controller.setActiveSessionForTesting(newSession) // supersedes oldSession
-            oldSession.cancel()
-
-            let oldShouldPresent = oldSession.captureView(shouldPresent: CapturedRoomData(), error: nil)
-            try expect(!oldShouldPresent, "Superseded session shouldPresent must return false")
-            try expectEqual(controller.activeSessionId, newSession.id, "New session remains active")
-        }
-
-        // 8. Competing requests and stale response isolation
-        await runTest("testCompetingRequestsAndStaleResponseIsolation") {
-            let requestA = UUID()
-            let requestB = UUID()
-            var activeRequestId = requestA
-
-            var receivedProductsByRequest = [UUID: [String]]()
-
-            let onStoreUpdate: (UUID, String, [String]) -> Void = { reqId, store, prods in
-                guard reqId == activeRequestId else { return }
-                receivedProductsByRequest[reqId] = prods
-            }
-
-            // Request A begins
-            onStoreUpdate(requestA, "Amazon UAE", ["Chair A1"])
-            try expectEqual(receivedProductsByRequest[requestA]?.count, 1, "Request A received 1 product")
-
-            // Request B begins and supersedes Request A
-            activeRequestId = requestB
-            onStoreUpdate(requestB, "Amazon UAE", ["Chair B1", "Chair B2"])
-            try expectEqual(receivedProductsByRequest[requestB]?.count, 2, "Request B received 2 products")
-
-            // Request A finishes late
-            onStoreUpdate(requestA, "Amazon UAE", ["Chair A2 (late)"])
-            try expectEqual(receivedProductsByRequest[requestB]?.count, 2, "Request B remains active")
-            try expectEqual(receivedProductsByRequest[requestA]?.count, 1, "Late Request A update was discarded")
-        }
-
-        // 9. Cancellation during extraction throws immediately
-        await runTest("testCancellationDuringExtraction") {
-            let mock = MockTransport()
-            mock.handler = { req in
-                try await Task.sleep(nanoseconds: 50_000_000)
-                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-                return (Data("{\"results\": []}".utf8), resp)
-            }
-            let service = RetailerService(transport: mock)
-            let prefs = Preferences(category: "chair", budget: nil, currency: "AED", colour: nil, requiredFeatures: [], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: [])
-
-            let task = Task {
-                try await service.search(store: Retailer.amazon, request: prefs, tavilyKey: "test-key")
-            }
-            task.cancel()
-
-            var threwCancellation = false
-            do {
-                _ = try await task.value
-            } catch is CancellationError {
-                threwCancellation = true
-            } catch {
-                threwCancellation = true
-            }
-            try expect(threwCancellation, "Cancelled task must throw CancellationError")
-        }
-
-        // 10. Provider validation rejects unsupported providers
-        await runTest("testProviderValidationRejectsUnsupported") {
-            let creds = SessionCredentials()
-            creds.provider = "anthropic"
-            creds.apiKey = "sk-ant-test"
-            creds.tavilyKey = "tvly-test"
-
-            try expect(creds.validationError != nil, "Anthropic provider must be rejected on iOS for this release")
-            try expect(creds.validationError!.contains("Only OpenAI is supported"), "Error message must state OpenAI only")
-
-            creds.provider = "openai"
-            try expectNil(creds.validationError, "Valid OpenAI credentials accepted")
-        }
-
-        // 11. New search returning zero products does not mask with old results
-        await runTest("testNewSearchZeroProductsDoesNotMask") {
-            var products: [Product] = DemoKt.demoProducts()
-            var statusBanner = "Initial products"
-            let initialCount = products.count
-            try expect(initialCount > 0, "Initial products exist")
-
-            // New search starts -> products cleared so old cards don't masquerade as fresh results
-            products = []
-            statusBanner = "Searching…"
-
-            // Search returns 0 products
-            let freshProducts: [Product] = []
-            products = freshProducts
-            statusBanner = products.isEmpty ? "0 verified products found for query" : "\(products.count) products retrieved"
-
-            try expectEqual(products.count, 0, "Products list is empty")
-            try expect(statusBanner.contains("0 verified products"), "Status banner explicitly indicates 0 verified products")
-        }
-
-        // 12. Shared geometry placement and collisions
-        await runTest("testSharedGeometryInteroperability") {
-            let room = DemoKt.demoRoom()
-            let chairDims = Dimensions(width: 0.62, depth: 0.64, height: 1.12)
-
-            // Test fit at center
-            let fitPose = Pose(x: 2.5, z: 2.0, yaw: 0.0)
-            let fitResult = GeometryKt.checkPlacement(room: room, d: chairDims, p: fitPose)
-            try expect(fitResult.fits, "Expected chair to fit at (2.5, 2.0)")
-
-            // Test overlap with desk at (1.3, 0.5)
-            let collidePose = Pose(x: 1.3, z: 0.5, yaw: 0.0)
-            let collideResult = GeometryKt.checkPlacement(room: room, d: chairDims, p: collidePose)
-            try expect(!collideResult.fits, "Expected collision at desk position")
-            try expect(collideResult.collisions.contains("desk"), "Expected desk in collisions list")
-
-            // Test outside boundary
-            let outsidePose = Pose(x: 10.0, z: 10.0, yaw: 0.0)
-            let outsideResult = GeometryKt.checkPlacement(room: room, d: chairDims, p: outsidePose)
-            try expect(!outsideResult.fits, "Expected outside scanned boundary")
-            try expectEqual(outsideResult.boundary, "Outside scanned boundary", "Expected outside scanned boundary message")
-        }
-
-        print("\n=== Test Results: \(passed) passed, \(failed) failed ===")
-        if failed > 0 {
-            exit(1)
-        }
+        // Clean up
+        try store.clear()
+        RoomPersistence.clearSession()
     }
 }

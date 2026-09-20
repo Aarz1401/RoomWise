@@ -43,6 +43,42 @@ fun contained(shape: List<Point>, boundary: List<Point>): Boolean {
     if (boundary.any { inside(it,shape,includeEdge=false) }) return false
     return shape.indices.all { i -> val a=shape[i];val b=shape[(i+1)%shape.size]; inside(Point((a.x+b.x)/2,(a.z+b.z)/2),boundary) }
 }
+fun Room.scanQuality(): ScanQuality = when {
+    boundaryComplete && validPolygon(boundary) -> ScanQuality.COMPLETE
+    walls.size >= 2 || objects.isNotEmpty() -> ScanQuality.PARTIAL
+    else -> ScanQuality.UNUSABLE
+}
+
+fun initialPlacement(room: Room, d: Dimensions? = null): Pose {
+    val chairDims = d ?: Dimensions(0.6, 0.6, 1.0)
+    if (room.boundaryComplete && validPolygon(room.boundary)) {
+        val minX = room.boundary.minOf { it.x }
+        val maxX = room.boundary.maxOf { it.x }
+        val minZ = room.boundary.minOf { it.z }
+        val maxZ = room.boundary.maxOf { it.z }
+        val center = Pose((minX + maxX) / 2.0, (minZ + maxZ) / 2.0, 0.0)
+        if (checkPlacement(room, chairDims, center).fits) return center
+        for (offset in listOf(0.3, -0.3, 0.6, -0.6, 0.9, -0.9)) {
+            for (zOff in listOf(0.0, 0.3, -0.3, 0.6, -0.6)) {
+                val candidate = Pose(center.x + offset, center.z + zOff, 0.0)
+                if (checkPlacement(room, chairDims, candidate).fits) return candidate
+            }
+        }
+        return center
+    }
+    val allPoints = mutableListOf<Point>()
+    room.walls.forEach { allPoints.addAll(wallEnds(it)) }
+    room.objects.forEach { obj -> allPoints.add(Point(obj.pose.x, obj.pose.z)) }
+    if (allPoints.isNotEmpty()) {
+        val minX = allPoints.minOf { it.x }
+        val maxX = allPoints.maxOf { it.x }
+        val minZ = allPoints.minOf { it.z }
+        val maxZ = allPoints.maxOf { it.z }
+        return Pose((minX + maxX) / 2.0, (minZ + maxZ) / 2.0, 0.0)
+    }
+    return Pose(2.0, 2.0, 0.0)
+}
+
 data class PlacementResult(val boundary: String, val collisions: List<String>, val complete: Boolean) {
     val fits get() = complete && boundary == "Inside scanned boundary" && collisions.isEmpty()
     fun explanation() = listOf(boundary, if (collisions.isEmpty()) "No overlap with recognized objects" else "Overlaps: ${collisions.joinToString()}",
@@ -54,7 +90,7 @@ fun checkPlacement(room: Room, d: Dimensions, p: Pose): PlacementResult {
     val box = footprint(d,p)
     val complete = room.boundaryComplete && validPolygon(room.boundary)
     val collisions = room.objects.filter { it.dimensions.valid() && overlaps(box,footprint(it.dimensions,it.pose)) }.map { it.kind }
-    return PlacementResult(if (!complete) "Boundary check incomplete" else if (contained(box,room.boundary)) "Inside scanned boundary" else "Outside scanned boundary", collisions, complete)
+    return PlacementResult(if (!complete) "Boundary check incomplete (partial scan)" else if (contained(box,room.boundary)) "Inside scanned boundary" else "Outside scanned boundary", collisions, complete)
 }
 fun validPolygon(p: List<Point>): Boolean {
     if (p.size < 3 || p.any { !it.x.isFinite() || !it.z.isFinite() }) return false
@@ -71,18 +107,25 @@ fun validPolygon(p: List<Point>): Boolean {
     }
     return abs(area) > .01
 }
-fun inferBoundary(walls: List<RoomElement>): List<Point> {
+fun inferBoundary(walls: List<RoomElement>, tolerance: Double = 0.15): List<Point> {
     if (walls.size < 3) return emptyList()
-    val remaining=walls.map(::wallEnds).toMutableList()
-    val first=remaining.removeAt(0); val result=mutableListOf(first[0],first[1])
+    val remaining = walls.map(::wallEnds).toMutableList()
+    val first = remaining.removeAt(0)
+    val result = mutableListOf(first[0], first[1])
     while (remaining.isNotEmpty()) {
-        val last=result.last()
-        val matches=remaining.flatMapIndexed { i, e -> e.mapIndexedNotNull { j, p -> if(hypot(p.x-last.x,p.z-last.z)<.03) i to j else null } }
-        if(matches.size!=1) return emptyList()
-        val (i,j)=matches.single();val edge=remaining.removeAt(i)
-        result.add(edge[1-j])
+        val last = result.last()
+        val matches = remaining.flatMapIndexed { i, e ->
+            e.mapIndexedNotNull { j, p ->
+                val dist = hypot(p.x - last.x, p.z - last.z)
+                if (dist < tolerance) Triple(i, j, dist) else null
+            }
+        }
+        if (matches.isEmpty()) return emptyList()
+        val best = matches.minByOrNull { it.third } ?: return emptyList()
+        val edge = remaining.removeAt(best.first)
+        result.add(edge[1 - best.second])
     }
-    if (hypot(result.last().x-result.first().x,result.last().z-result.first().z)>=.03) return emptyList()
+    if (hypot(result.last().x - result.first().x, result.last().z - result.first().z) >= tolerance) return emptyList()
     result.removeAt(result.lastIndex)
     return result.takeIf(::validPolygon) ?: emptyList()
 }
@@ -128,4 +171,8 @@ class RoomBridge {
     fun decodeProducts(text: String): List<Product> = try {
         if (text.isBlank()) emptyList() else roomJson.decodeFromString(text)
     } catch (_: Throwable) { emptyList() }
+
+    fun scanQuality(room: Room): String = room.scanQuality().name
+
+    fun initialPlacement(room: Room, width: Double, depth: Double): Pose = fitcheck.initialPlacement(room, Dimensions(width, depth, 1.0))
 }
