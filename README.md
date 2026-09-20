@@ -39,7 +39,7 @@ sh scripts/check-ios.sh   # Unsigned iPhone device target build + 13 XCTest suit
 
 ## Physical iPhone: Scan → Review → Shop & Fit
 
-1. Open `iosApp/FitCheck.xcodeproj` in Xcode. If you are not a member of signing team `RRAD2ZYB49`, select your own Personal/Development Team once in **Signing & Capabilities**; Apple requires this per developer account.
+1. Open `iosApp/FitCheck.xcodeproj` in Xcode. If you are not a member of signing team `RRAD2ZYB49`, select your own Personal/Development Team once in **Signing & Capabilities**; Apple requires this per developer account. Physical-device bundle IDs are automatically scoped by the selected Team to avoid registration collisions.
 2. Connect a LiDAR-equipped iPhone (e.g. iPhone 16 Pro), trust the Mac, and enable Developer Mode.
 3. Build and run on the connected device.
 4. Grant camera access. Tap **Start room scan**, scan all walls, openings, and furniture, then tap **Finish scan**.
