@@ -899,12 +899,29 @@ struct ConnectionsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var saveMessage: String = ""
 
+    private var usesRepositoryDebugCredentials: Bool {
+        guard case .debugConfig = credentials.openAISource else { return false }
+        guard case .debugConfig = credentials.tavilySource else { return false }
+        return true
+    }
+
+    private var connectionFooter: String {
+        if usesRepositoryDebugCredentials {
+            return "Repository demo credentials are already loaded for this Debug build. Saved device keys are ignored so a clone can run without setup. Credentials are not included in exported rooms or app logs."
+        }
+        #if DEBUG
+        return "Credentials entered here are saved in this device’s Keychain. Credentials are not included in exported rooms or app logs."
+        #else
+        return "Credentials entered here are saved in this device’s Keychain. Credentials are not included in exported rooms or app logs."
+        #endif
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section(
                     header: Text("Runtime Connections"),
-                    footer: Text("Stored securely in this device’s Keychain. Keys are loaded into memory on launch and are never written to disk, exported rooms, or logs.")
+                    footer: Text(connectionFooter)
                 ) {
                     HStack {
                         Text("LLM Provider")
@@ -912,9 +929,28 @@ struct ConnectionsSheetView: View {
                         Text("OpenAI")
                             .foregroundColor(.secondary)
                     }
-                    TextField("Model ID (e.g. gpt-4o)", text: $credentials.model)
-                    SecureField("OpenAI API Key", text: $credentials.apiKey)
-                    SecureField("Tavily Search Key", text: $credentials.tavilyKey)
+
+                    if usesRepositoryDebugCredentials {
+                        HStack {
+                            Text("Model")
+                            Spacer()
+                            Text(credentials.model)
+                                .foregroundColor(.secondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Demo connections ready", systemImage: "checkmark.shield.fill")
+                                .font(.headline)
+                                .foregroundColor(forestGreen)
+                            Text("OpenAI and Tavily are configured. No key entry is required on this device.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } else {
+                        TextField("Model ID (e.g. gpt-4o)", text: $credentials.model)
+                        SecureField("OpenAI API Key", text: $credentials.apiKey)
+                        SecureField("Tavily Search Key", text: $credentials.tavilyKey)
+                    }
                 }
 
                 Section(header: Text("Credential Status")) {
@@ -939,24 +975,29 @@ struct ConnectionsSheetView: View {
                     }
                 }
 
-                Section {
-                    Button("Save securely to Keychain") {
-                        do {
-                            try credentials.saveToKeychain()
-                            saveMessage = "Credentials saved securely to Keychain."
-                        } catch {
-                            saveMessage = "Keychain error: \(error.localizedDescription)"
+                if !usesRepositoryDebugCredentials {
+                    Section {
+                        Button("Save securely to Keychain") {
+                            do {
+                                try credentials.saveToKeychain()
+                                saveMessage = "Credentials saved securely to Keychain."
+                            } catch {
+                                saveMessage = "Keychain error: \(error.localizedDescription)"
+                            }
                         }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(forestGreen)
+                        .buttonStyle(.borderedProminent)
+                        .tint(forestGreen)
+                        .disabled(!credentials.hasKeys)
 
-                    Button("Clear saved keys", role: .destructive) {
-                        do {
-                            try credentials.clear()
-                            saveMessage = "Keys cleared from memory and Keychain."
-                        } catch {
-                            saveMessage = "Error clearing keys: \(error.localizedDescription)"
+                        if credentials.hasOpenAISaved || credentials.hasTavilySaved {
+                            Button("Clear saved keys", role: .destructive) {
+                                do {
+                                    try credentials.clearSavedOverrides()
+                                    saveMessage = credentials.statusMessage
+                                } catch {
+                                    saveMessage = "Error clearing keys: \(error.localizedDescription)"
+                                }
+                            }
                         }
                     }
                 }

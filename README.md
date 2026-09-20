@@ -45,7 +45,7 @@ sh scripts/check-ios.sh   # Unsigned iPhone device target build + 13 XCTest suit
 4. Grant camera access. Tap **Start room scan**, scan all walls, openings, and furniture, then tap **Finish scan**.
 5. **Quality Review**: Complete rooms with closed boundaries allow full fit verification. Partial scans (e.g. 2 walls) show a clear warning and allow partial visualization without claiming boundary fit.
 6. **Shopping & Placement**: Search for chairs directly on the phone or use saved fixtures. Use the 3D room view for geometry, then tap **AR Preview**, move the phone until it finds the floor, and tap to place the dimensionally scaled chair. Provenance badges clearly indicate `SAMPLE DATA`, `LIVE RESULTS`, or `SAVED LIVE RESULTS`.
-7. **Connections**: A nonblank device Keychain value takes precedence. Debug builds may fall back to the repository's `config.local.properties` demo credentials; Release and other non-Debug builds always generate a nil-only fallback. Keys are never written to exported rooms or logs.
+7. **Connections**: In an exact Debug build, a complete credential pair from the repository's `config.local.properties` is authoritative, so a fresh clone can run with no key entry and stale device Keychain values cannot break the demo. Release and other non-Debug builds generate a nil-only repository fallback and use device Keychain credentials. Keys are never written to exported rooms or logs.
 
 ## Verification Status
 
@@ -53,7 +53,7 @@ sh scripts/check-ios.sh   # Unsigned iPhone device target build + 13 XCTest suit
   - Shared Kotlin JVM tests: 9 passed
   - Desktop shopping tests: 8 passed
   - Desktop UI smoke tests: 2 passed
-  - iOS XCTest suite: 13 passed (`FitCheckTests` target on simulator)
+  - iOS XCTest suite: 16 passed (`FitCheckTests` target on simulator)
   - Unsigned iPhone device target: build succeeded
 - **Physical Device**:
   - RoomPlan scanning and export verified on Aadil's iPhone 16 Pro.

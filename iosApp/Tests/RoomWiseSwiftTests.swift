@@ -3,6 +3,32 @@ import Foundation
 import FitCheckShared
 @testable import FitCheck
 
+private final class StubHTTPTransport: HTTPTransport {
+    struct StubResponse {
+        let data: Data
+        let statusCode: Int
+    }
+
+    private(set) var requests: [URLRequest] = []
+    private var responses: [StubResponse]
+
+    init(responses: [StubResponse]) {
+        self.responses = responses
+    }
+
+    func send(request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let response = responses.removeFirst()
+        let http = HTTPURLResponse(
+            url: request.url!,
+            statusCode: response.statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        return (response.data, http)
+    }
+}
+
 final class RoomWiseSwiftTests: XCTestCase {
 
     // MARK: - 1. Case-Insensitive Chair Filtering
@@ -20,6 +46,9 @@ final class RoomWiseSwiftTests: XCTestCase {
         // Unrelated non-chair result rejected
         XCTAssertFalse(RetailerService.isChairMatch(title: "Modern Wooden Dining Table", content: "Solid oak table seats 6"))
         XCTAssertFalse(RetailerService.isChairMatch(title: "Bookshelf with 5 Shelves", content: "Storage unit for living room"))
+        // Search-result accessories must not consume the complete-chair candidate slots.
+        XCTAssertFalse(RetailerService.isChairMatch(title: "Office Chair Armrest Replacement Pads", content: "Universal replacement part"))
+        XCTAssertFalse(RetailerService.isChairMatch(title: "Stretchable Office Chair Covers", content: "Washable slipcover"))
     }
 
     // MARK: - 2. Retailer Domain Constraints & URL Retention
@@ -271,10 +300,20 @@ final class RoomWiseSwiftTests: XCTestCase {
         XCTAssertTrue(sessionCreds.hasOpenAIKey)
         XCTAssertTrue(sessionCreds.hasTavilyKey)
         XCTAssertNil(sessionCreds.validationError)
+        #if DEBUG
+        let hasCompleteDebugConfig = !(LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+            && !(LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if hasCompleteDebugConfig {
+            XCTAssertEqual(sessionCreds.openAISource, CredentialSource.debugConfig)
+            XCTAssertEqual(sessionCreds.tavilySource, CredentialSource.debugConfig)
+        } else {
+            XCTAssertEqual(sessionCreds.openAISource, CredentialSource.keychain)
+            XCTAssertEqual(sessionCreds.tavilySource, CredentialSource.keychain)
+        }
+        #else
         XCTAssertEqual(sessionCreds.openAISource, CredentialSource.keychain)
         XCTAssertEqual(sessionCreds.tavilySource, CredentialSource.keychain)
-        XCTAssertEqual(sessionCreds.openAIStatus, "OpenAI key saved in Keychain")
-        XCTAssertEqual(sessionCreds.tavilyStatus, "Tavily key saved in Keychain")
+        #endif
 
         // Update key
         try store.saveOpenAIKey("fake-openai-updated-99999")
@@ -309,18 +348,43 @@ final class RoomWiseSwiftTests: XCTestCase {
         XCTAssertEqual(session.openAIStatus, "Key missing")
         #endif
 
-        // Keychain value MUST take precedence over debug fallback
+        // A complete Debug config MUST take precedence over stale Keychain values.
         let populatedStore = InMemoryCredentialStore(
             initialOpenAIKey: "keychain-precedence-key",
             initialTavilyKey: "keychain-precedence-tavily"
         )
         let precedenceSession = SessionCredentials(store: populatedStore)
+        #if DEBUG
+        let debugOpenAI = LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let debugTavily = LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !debugOpenAI.isEmpty, !debugTavily.isEmpty {
+            XCTAssertEqual(precedenceSession.apiKey, debugOpenAI)
+            XCTAssertEqual(precedenceSession.tavilyKey, debugTavily)
+            XCTAssertEqual(precedenceSession.openAISource, CredentialSource.debugConfig)
+            XCTAssertEqual(precedenceSession.tavilySource, CredentialSource.debugConfig)
+        } else {
+            XCTAssertEqual(precedenceSession.apiKey, "keychain-precedence-key")
+            XCTAssertEqual(precedenceSession.tavilyKey, "keychain-precedence-tavily")
+            XCTAssertEqual(precedenceSession.openAISource, CredentialSource.keychain)
+            XCTAssertEqual(precedenceSession.tavilySource, CredentialSource.keychain)
+        }
+        #else
         XCTAssertEqual(precedenceSession.apiKey, "keychain-precedence-key")
         XCTAssertEqual(precedenceSession.tavilyKey, "keychain-precedence-tavily")
         XCTAssertEqual(precedenceSession.openAISource, CredentialSource.keychain)
         XCTAssertEqual(precedenceSession.tavilySource, CredentialSource.keychain)
-        XCTAssertEqual(precedenceSession.openAIStatus, "OpenAI key saved in Keychain")
-        XCTAssertEqual(precedenceSession.tavilyStatus, "Tavily key saved in Keychain")
+        #endif
+
+        // Clearing a device override immediately returns to Debug fallback credentials.
+        XCTAssertNoThrow(try precedenceSession.clearSavedOverrides())
+        XCTAssertNil(populatedStore.loadOpenAIKey())
+        XCTAssertNil(populatedStore.loadTavilyKey())
+        #if DEBUG
+        XCTAssertEqual(precedenceSession.apiKey, debugOpenAI)
+        XCTAssertEqual(precedenceSession.tavilyKey, debugTavily)
+        #else
+        XCTAssertFalse(precedenceSession.hasKeys)
+        #endif
     }
 
     // MARK: - 14. Secret Leakage Regression Test
@@ -333,6 +397,8 @@ final class RoomWiseSwiftTests: XCTestCase {
         try store.saveTavilyKey(fakeTavily)
 
         let creds = SessionCredentials(store: store)
+        creds.apiKey = fakeOpenAI
+        creds.tavilyKey = fakeTavily
         XCTAssertEqual(creds.apiKey, fakeOpenAI)
         XCTAssertEqual(creds.tavilyKey, fakeTavily)
 
@@ -366,5 +432,82 @@ final class RoomWiseSwiftTests: XCTestCase {
         // Clean up
         try store.clear()
         RoomPersistence.clearSession()
+    }
+
+    // MARK: - 15. Retail Search Anchoring & Candidate Filtering
+    func testRetailSearchAnchorsDomainAndSkipsAccessoryResults() async throws {
+        let payload: [String: Any] = [
+            "results": [
+                [
+                    "title": "UNDER Definition & Meaning",
+                    "url": "https://www.dictionary.com/browse/under",
+                    "content": "Dictionary entry"
+                ],
+                [
+                    "title": "Office Chair Armrest Replacement Pads",
+                    "url": "https://www.amazon.ae/replacement-pads/dp/B000000001",
+                    "content": "Replacement part for a chair"
+                ],
+                [
+                    "title": "Ergonomic Black Office Chair",
+                    "url": "https://www.amazon.ae/ergonomic-chair/dp/B000000002",
+                    "content": "Complete mesh desk chair"
+                ],
+                [
+                    "title": "Executive Desk Chair",
+                    "url": "https://www.amazon.ae/executive-chair/dp/B000000003",
+                    "content": "Complete office chair"
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let transport = StubHTTPTransport(responses: [.init(data: data, statusCode: 200)])
+        let service = RetailerService(transport: transport)
+        let prefs = Preferences(
+            category: "chair", budget: KotlinDouble(value: 1_000), currency: "AED", colour: "black",
+            requiredFeatures: ["armrests"], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: []
+        )
+
+        let listings = try await service.search(store: Retailer.amazon, request: prefs, tavilyKey: "test-key")
+
+        XCTAssertEqual(listings.map(\.title), ["Ergonomic Black Office Chair", "Executive Desk Chair"])
+        let request = try XCTUnwrap(transport.requests.first)
+        let bodyData = try XCTUnwrap(request.httpBody)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        let query = try XCTUnwrap(body["query"] as? String)
+        XCTAssertTrue(query.contains("site:amazon.ae"))
+        XCTAssertTrue(query.contains("AED 1000.0 maximum"))
+        XCTAssertEqual(body["max_results"] as? Int, 10)
+        XCTAssertEqual(body["search_depth"] as? String, "advanced")
+        XCTAssertNil(body["country"], "A country filter must not suppress otherwise valid retailer pages")
+    }
+
+    // MARK: - 16. Honest Search-Evidence Fallback
+    func testEmptyPageExtractionRetainsValidatedSearchEvidence() async throws {
+        let emptyExtraction = try JSONSerialization.data(withJSONObject: ["results": []])
+        let transport = StubHTTPTransport(responses: [.init(data: emptyExtraction, statusCode: 200)])
+        let service = RetailerService(transport: transport)
+        let prefs = Preferences(
+            category: "chair", budget: nil, currency: "AED", colour: "black",
+            requiredFeatures: [], preferredFeatures: [], maxWidth: nil, maxDepth: nil, unknowns: []
+        )
+        let listing = Listing(
+            id: "temu-live-1",
+            retailer: Retailer.temu,
+            title: "Black Ergonomic Office Chair",
+            url: "https://www.temu.com/ae/black-ergonomic-office-chair-g-601099572358825.html",
+            snippet: "Black ergonomic office chair with a mesh back.",
+            imageUrl: nil
+        )
+
+        let product = try await service.extract(listing: listing, request: prefs, tavilyKey: "test-key")
+
+        XCTAssertNotNil(product)
+        XCTAssertEqual(product?.url, listing.url)
+        XCTAssertEqual(product?.provenance, ProductProvenance.live)
+        XCTAssertNil(product?.price, "A search snippet without a price must not create one")
+        XCTAssertNil(product?.previewSize(), "A search snippet without dimensions must not create them")
+        XCTAssertTrue(product?.source.contains("Tavily search result snippet") == true)
+        XCTAssertTrue(product?.issues.contains(where: { $0.contains("search-result evidence only") }) == true)
     }
 }

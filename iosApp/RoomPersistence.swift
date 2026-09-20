@@ -19,8 +19,33 @@ final class SessionCredentials: ObservableObject {
 
     let store: CredentialStore
 
+    #if DEBUG
+    private static var completeDebugCredentials: (openAI: String, tavily: String)? {
+        let openAI = LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tavily = LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !openAI.isEmpty, !tavily.isEmpty else { return nil }
+        return (openAI, tavily)
+    }
+    #endif
+
     init(store: CredentialStore = KeychainCredentialStore()) {
         self.store = store
+        reloadPreferredCredentials()
+    }
+
+    /// Reloads the active credentials using the same precedence as app launch.
+    /// A complete repository credential pair is authoritative in Debug builds so
+    /// stale Keychain values from an earlier install cannot break the demo.
+    /// Release builds continue to use Keychain credentials only.
+    func reloadPreferredCredentials() {
+        #if DEBUG
+        if let debugCredentials = Self.completeDebugCredentials {
+            apiKey = debugCredentials.openAI
+            tavilyKey = debugCredentials.tavily
+            return
+        }
+        #endif
+
         let keychainOpenAI = store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !keychainOpenAI.isEmpty {
             self.apiKey = keychainOpenAI
@@ -45,6 +70,11 @@ final class SessionCredentials: ObservableObject {
     }
 
     var openAISource: CredentialSource {
+        #if DEBUG
+        if Self.completeDebugCredentials != nil {
+            return .debugConfig
+        }
+        #endif
         if let k = store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
             return .keychain
         }
@@ -57,6 +87,11 @@ final class SessionCredentials: ObservableObject {
     }
 
     var tavilySource: CredentialSource {
+        #if DEBUG
+        if Self.completeDebugCredentials != nil {
+            return .debugConfig
+        }
+        #endif
         if let k = store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
             return .keychain
         }
@@ -117,6 +152,16 @@ final class SessionCredentials: ObservableObject {
         tavilyKey = ""
         statusMessage = ""
         try store.clear()
+    }
+
+    /// Removes device-specific overrides while keeping a Debug build usable.
+    /// When repository Debug credentials exist, they become active immediately.
+    func clearSavedOverrides() throws {
+        try store.clear()
+        reloadPreferredCredentials()
+        statusMessage = hasKeys
+            ? "Device overrides cleared; Debug credentials restored"
+            : "Device credentials cleared"
     }
 
     var hasKeys: Bool {

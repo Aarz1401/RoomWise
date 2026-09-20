@@ -32,7 +32,14 @@ final class RetailerService {
     /// Case-insensitive chair matching across English and Arabic terms.
     static func isChairMatch(title: String, content: String) -> Bool {
         let combined = title + " " + content
-        return combined.range(of: "chair|كرسي", options: [.regularExpression, .caseInsensitive]) != nil
+        guard combined.range(of: "chair|كرسي", options: [.regularExpression, .caseInsensitive]) != nil else {
+            return false
+        }
+
+        // Search engines commonly rank chair accessories above complete chairs. Do not let
+        // two accessory hits consume the small, verified-product candidate set.
+        let accessoryOnlyTitle = "chair\\s+(?:armrest\\s+)?(?:covers?|slipcovers?|wheels?|casters?|mats?|pads?|cushions?|parts?|accessor(?:y|ies))|armrests?\\s+(?:replacement|pads?|covers?|slipcovers?)|(?:replacement|pads?|covers?|slipcovers?)\\s+armrests?|replacement\\s+(?:wheels?|casters?)|chair\\s+gas\\s+(?:lift|cylinder)"
+        return title.range(of: accessoryOnlyTitle, options: [.regularExpression, .caseInsensitive]) == nil
     }
 
     func search(
@@ -48,21 +55,25 @@ final class RetailerService {
             throw NSError(domain: "RoomWise", code: 401, userInfo: [NSLocalizedDescriptionKey: "Tavily API key required for live retailer search."])
         }
 
+        // Tavily's include_domains is only a preference in some result sets, so put the
+        // domain constraint in the query as well. Avoid leading with "under": that word
+        // can dominate semantic results and return dictionary pages rather than products.
         let queryParts = [
+            "site:\(store.domain)",
+            store.label,
             request.colour,
             request.category,
             request.requiredFeatures.joined(separator: " "),
-            request.budget != nil ? "under \(request.currency) \(request.budget!)" : nil,
-            "UAE assembled dimensions"
+            request.budget != nil ? "\(request.currency) \(request.budget!.doubleValue) maximum" : nil,
+            "UAE product listing"
         ].compactMap { $0 }
         let query = String(queryParts.joined(separator: " ").prefix(500))
 
         let searchBody: [String: Any] = [
             "query": query,
-            "max_results": 4,
-            "search_depth": "basic",
+            "max_results": 10,
+            "search_depth": "advanced",
             "topic": "general",
-            "country": "united arab emirates",
             "include_answer": false,
             "include_raw_content": false,
             "include_images": true,
@@ -134,6 +145,55 @@ final class RetailerService {
         return candidateListings
     }
 
+    /// Produces a deliberately incomplete LIVE card from a validated Tavily search result.
+    /// This preserves the usable product link when a retailer blocks full-page extraction;
+    /// the shared conservative parser leaves unobserved price/dimensions/features unknown.
+    static func productFromSearchEvidence(listing: Listing, request: Preferences) -> Product? {
+        guard listing.retailer.accepts(url: listing.url),
+              !listing.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isChairMatch(title: listing.title, content: listing.snippet) else {
+            return nil
+        }
+
+        var evidence = "Tavily search result title: \(listing.title)"
+        let snippet = listing.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !snippet.isEmpty {
+            evidence += "\nTavily search result snippet: \(snippet)"
+        }
+
+        let product = ProductExtractionKt.extractProduct(
+            listing: listing,
+            text: evidence,
+            request: request,
+            retrievedAt: ISO8601DateFormatter().string(from: Date())
+        )
+        let evidenceIssue = "Full retailer page extraction unavailable; this card uses Tavily search-result evidence only. Verify price, dimensions, variant, and availability on the retailer page."
+        return liveProduct(product, additionalIssues: [evidenceIssue])
+    }
+
+    private static func liveProduct(_ product: Product, additionalIssues: [String] = []) -> Product {
+        product.doCopy(
+            id: product.id,
+            retailer: product.retailer,
+            title: product.title,
+            url: product.url,
+            imageUrl: product.imageUrl,
+            price: product.price,
+            currency: product.currency,
+            retrievedAt: product.retrievedAt,
+            variant: product.variant,
+            seller: product.seller,
+            dimensions: product.dimensions,
+            features: product.features,
+            delivery: product.delivery,
+            availability: product.availability,
+            issues: product.issues + additionalIssues,
+            source: product.source,
+            savedDemo: false,
+            provenance: ProductProvenance.live
+        )
+    }
+
     func extract(
         listing: Listing,
         request: Preferences,
@@ -159,57 +219,42 @@ final class RetailerService {
         extractReq.httpBody = try JSONSerialization.data(withJSONObject: extractBody)
         extractReq.timeoutInterval = 25.0
 
-        let (extData, extResp) = try await transport.send(request: extractReq)
-        guard (200...299).contains(extResp.statusCode) else {
-            diag?("\(listing.retailer.label): Tavily extract returned HTTP \(extResp.statusCode) for \(listing.url)")
-            throw NSError(domain: "RoomWise", code: extResp.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tavily extract HTTP \(extResp.statusCode)"])
+        do {
+            let (extData, extResp) = try await transport.send(request: extractReq)
+            guard (200...299).contains(extResp.statusCode) else {
+                diag?("\(listing.retailer.label): Tavily extract returned HTTP \(extResp.statusCode); retaining validated search-result evidence")
+                return Self.productFromSearchEvidence(listing: listing, request: request)
+            }
+
+            guard let extJson = try JSONSerialization.jsonObject(with: extData) as? [String: Any],
+                  let extResults = extJson["results"] as? [[String: Any]],
+                  let rawText = extResults.first?["raw_content"] as? String,
+                  !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                diag?("\(listing.retailer.label): Tavily extract returned empty content; retaining validated search-result evidence")
+                return Self.productFromSearchEvidence(listing: listing, request: request)
+            }
+
+            let product = ProductExtractionKt.extractProduct(
+                listing: listing,
+                text: rawText,
+                request: request,
+                retrievedAt: ISO8601DateFormatter().string(from: Date())
+            )
+            let liveProduct = Self.liveProduct(product)
+
+            if liveProduct.previewSize() == nil {
+                diag?("\(listing.retailer.label): Extracted product has missing/unverified dimensions: \"\(liveProduct.title.prefix(50))\"")
+            } else {
+                diag?("\(listing.retailer.label): Extracted product with verified dimensions: \"\(liveProduct.title.prefix(50))\"")
+            }
+
+            return liveProduct
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            diag?("\(listing.retailer.label): Tavily extract failed (\(error.localizedDescription)); retaining validated search-result evidence")
+            return Self.productFromSearchEvidence(listing: listing, request: request)
         }
-
-        guard let extJson = try JSONSerialization.jsonObject(with: extData) as? [String: Any],
-              let extResults = extJson["results"] as? [[String: Any]],
-              let rawText = extResults.first?["raw_content"] as? String,
-              !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            diag?("\(listing.retailer.label): Tavily extract returned empty content for \(listing.url)")
-            return nil
-        }
-
-        let retrievedAt = ISO8601DateFormatter().string(from: Date())
-        let product = ProductExtractionKt.extractProduct(
-            listing: listing,
-            text: rawText,
-            request: request,
-            retrievedAt: retrievedAt
-        )
-
-        // Ensure product is marked as LIVE provenance
-        let liveProduct = product.doCopy(
-            id: product.id,
-            retailer: product.retailer,
-            title: product.title,
-            url: product.url,
-            imageUrl: product.imageUrl,
-            price: product.price,
-            currency: product.currency,
-            retrievedAt: product.retrievedAt,
-            variant: product.variant,
-            seller: product.seller,
-            dimensions: product.dimensions,
-            features: product.features,
-            delivery: product.delivery,
-            availability: product.availability,
-            issues: product.issues,
-            source: product.source,
-            savedDemo: false,
-            provenance: ProductProvenance.live
-        )
-
-        if liveProduct.previewSize() == nil {
-            diag?("\(listing.retailer.label): Extracted product has missing/unverified dimensions: \"\(liveProduct.title.prefix(50))\"")
-        } else {
-            diag?("\(listing.retailer.label): Extracted product with verified dimensions: \"\(liveProduct.title.prefix(50))\"")
-        }
-
-        return liveProduct
     }
 
     func searchAndExtract(
