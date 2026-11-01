@@ -439,7 +439,7 @@ private struct FurnitureScenePreview: UIViewRepresentable {
     func updateUIView(_ uiView: SCNView, context: Context) {}
 }
 
-private func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
+func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
     let width = CGFloat(dimensions.width)
     let depth = CGFloat(dimensions.depth)
     let height = CGFloat(dimensions.height)
@@ -481,7 +481,21 @@ private func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
         root.addChildNode(box(armHeight, height * 0.18, armHeight,
                               SCNVector3(Float(CGFloat(x) * (width / 2 - armHeight / 2)), Float(seatY + height * 0.09), Float(depth * 0.22))))
     }
-    return root
+    // The schematic parts have aesthetic proportions; normalize their combined
+    // bounds to the entered assembled size, centred in X/Z and resting on Y=0.
+    // Keep the placement container unscaled so AR raycast positions stay in metres.
+    let (minimum, maximum) = root.boundingBox
+    let span = SCNVector3(maximum.x - minimum.x, maximum.y - minimum.y, maximum.z - minimum.z)
+    let scale = SCNVector3(Float(width) / span.x, Float(height) / span.y, Float(depth) / span.z)
+    root.scale = scale
+    root.position = SCNVector3(
+        -(minimum.x + maximum.x) * 0.5 * scale.x,
+        -minimum.y * scale.y,
+        -(minimum.z + maximum.z) * 0.5 * scale.z
+    )
+    let placement = SCNNode()
+    placement.addChildNode(root)
+    return placement
 }
 
 struct PlacementControlsView: View {

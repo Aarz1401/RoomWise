@@ -38,7 +38,9 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Verify source configuration and app resources
-        run: sh scripts/release-check.sh
+        run: |
+          python3 scripts/check-public-source.py
+          sh scripts/release-check.sh
       - name: Verify shared geometry and desktop companion
         run: sh scripts/check.sh
       - name: Verify unsigned iPhone build and simulator tests

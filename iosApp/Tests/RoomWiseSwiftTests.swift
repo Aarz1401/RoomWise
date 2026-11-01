@@ -2,6 +2,7 @@ import XCTest
 import Foundation
 import SwiftUI
 import UIKit
+import SceneKit
 import FitCheckShared
 @testable import FitCheck
 
@@ -867,6 +868,25 @@ final class RoomWiseSwiftTests: XCTestCase {
         for (name, size) in renderViewports {
             let form = AddChairSheetView(onSave: { _ in XCTFail("Rendering a new-chair form must not save a product") })
             try await attachHostedRender(form, size: size, name: "Add your chair - \(name)")
+        }
+    }
+
+    @MainActor
+    func testSimplifiedARChairBoundsMatchAssembledDimensions() {
+        for dimensions in [Dimensions(width: 0.62, depth: 0.64, height: 1.12),
+                           Dimensions(width: 0.8, depth: 0.4, height: 1.6),
+                           Dimensions(width: 0.1, depth: 0.12, height: 0.15)] {
+            let node = makeChairNode(dimensions)
+            let (minimum, maximum) = node.boundingBox
+            XCTAssertEqual(Double(maximum.x - minimum.x), dimensions.width, accuracy: 0.00001)
+            XCTAssertEqual(Double(maximum.z - minimum.z), dimensions.depth, accuracy: 0.00001)
+            XCTAssertEqual(Double(maximum.y - minimum.y), dimensions.height, accuracy: 0.00001)
+            XCTAssertEqual(Double(minimum.y), 0, accuracy: 0.00001, "Chair must rest on the raycast floor")
+            XCTAssertEqual(Double(minimum.x + maximum.x), 0, accuracy: 0.00001)
+            XCTAssertEqual(Double(minimum.z + maximum.z), 0, accuracy: 0.00001)
+            XCTAssertEqual(node.scale.x, 1, "AR placement container must remain unscaled")
+            XCTAssertEqual(node.scale.y, 1)
+            XCTAssertEqual(node.scale.z, 1)
         }
     }
 
