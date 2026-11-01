@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 
 val roomJson = Json { prettyPrint = true; encodeDefaults = true; ignoreUnknownKeys = false }
 private const val EPS = 1e-8
+private const val MAX_BOUNDARY_POINTS = 2000
 fun footprint(d: Dimensions, p: Pose): List<Point> = listOf(
     Point(-d.width/2, -d.depth/2), Point(d.width/2, -d.depth/2),
     Point(d.width/2, d.depth/2), Point(-d.width/2, d.depth/2)
@@ -64,6 +65,24 @@ fun initialPlacement(room: Room, d: Dimensions? = null): Pose {
                 if (checkPlacement(room, chairDims, candidate).fits) return candidate
             }
         }
+        // In a concave room the bounding-box centre may be outside the room. Search
+        // the full floor area before falling back to that visible, unconfirmed pose.
+        // The grid is bounded and checks actual footprints; it does not promise an
+        // optimal placement or infer extra space from a room's bounding rectangle.
+        val obstacles = room.objects.filter { it.dimensions.valid() }.map { footprint(it.dimensions, it.pose) }
+        for (yaw in listOf(0.0, PI / 2)) {
+            val width = if (yaw == 0.0) chairDims.width else chairDims.depth
+            val depth = if (yaw == 0.0) chairDims.depth else chairDims.width
+            if (maxX - minX < width || maxZ - minZ < depth) continue
+            val candidates = (0..16).flatMap { xi -> (0..16).map { zi ->
+                Pose(minX + width / 2 + (maxX - minX - width) * xi / 16,
+                    minZ + depth / 2 + (maxZ - minZ - depth) * zi / 16, yaw)
+            } }.sortedBy { (it.x - center.x).pow(2) + (it.z - center.z).pow(2) }
+            for (candidate in candidates) {
+                val shape = footprint(chairDims, candidate)
+                if (contained(shape, room.boundary) && obstacles.none { overlaps(shape, it) }) return candidate
+            }
+        }
         return center
     }
     val allPoints = mutableListOf<Point>()
@@ -93,7 +112,7 @@ fun checkPlacement(room: Room, d: Dimensions, p: Pose): PlacementResult {
     return PlacementResult(if (!complete) "Boundary check incomplete (partial scan)" else if (contained(box,room.boundary)) "Inside scanned boundary" else "Outside scanned boundary", collisions, complete)
 }
 fun validPolygon(p: List<Point>): Boolean {
-    if (p.size < 3 || p.any { !it.x.isFinite() || !it.z.isFinite() }) return false
+    if (p.size !in 3..MAX_BOUNDARY_POINTS || p.any { !it.x.isFinite() || !it.z.isFinite() }) return false
     var area = 0.0
     for (i in p.indices) {
         val a=p[i];val b=p[(i+1)%p.size]
@@ -107,26 +126,25 @@ fun validPolygon(p: List<Point>): Boolean {
     }
     return abs(area) > .01
 }
-fun inferBoundary(walls: List<RoomElement>, tolerance: Double = 0.15): List<Point> {
-    if (walls.size < 3) return emptyList()
-    val remaining = walls.map(::wallEnds).toMutableList()
-    val first = remaining.removeAt(0)
-    val result = mutableListOf(first[0], first[1])
-    while (remaining.isNotEmpty()) {
-        val last = result.last()
-        val matches = remaining.flatMapIndexed { i, e ->
-            e.mapIndexedNotNull { j, p ->
-                val dist = hypot(p.x - last.x, p.z - last.z)
-                if (dist < tolerance) Triple(i, j, dist) else null
-            }
-        }
-        if (matches.isEmpty()) return emptyList()
-        val best = matches.minByOrNull { it.third } ?: return emptyList()
-        val edge = remaining.removeAt(best.first)
-        result.add(edge[1 - best.second])
+fun inferBoundary(walls: List<RoomElement>, tolerance: Double = 0.03): List<Point> {
+    if (walls.size !in 3..MAX_BOUNDARY_POINTS || !tolerance.isFinite() || tolerance <= 0) return emptyList()
+    val endpoints = walls.flatMap(::wallEnds)
+    // Every endpoint must have exactly one partner on a different wall. Choosing the
+    // nearest of several partners can turn a branching or duplicate scan into a false room.
+    val joins = endpoints.indices.map { i ->
+        endpoints.indices.filter { j ->
+            i / 2 != j / 2 && hypot(endpoints[i].x - endpoints[j].x, endpoints[i].z - endpoints[j].z) < tolerance
+        }.singleOrNull() ?: return emptyList()
     }
-    if (hypot(result.last().x - result.first().x, result.last().z - result.first().z) >= tolerance) return emptyList()
-    result.removeAt(result.lastIndex)
+    val usedWalls = mutableSetOf<Int>()
+    val result = mutableListOf<Point>()
+    var start = 0
+    do {
+        if (!usedWalls.add(start / 2)) return emptyList()
+        result.add(endpoints[start])
+        start = joins[start xor 1]
+    } while (start != 0)
+    if (usedWalls.size != walls.size) return emptyList()
     return result.takeIf(::validPolygon) ?: emptyList()
 }
 fun decodeRoom(text: String): Room {
@@ -136,7 +154,7 @@ fun decodeRoom(text: String): Room {
     require(r.walls.size+r.objects.size+r.openings.size<=5000)
     (r.walls+r.openings+r.objects).forEach { e ->
         require(listOf(e.pose.x,e.pose.z,e.pose.yaw,e.dimensions.width,e.dimensions.depth,e.dimensions.height).all { it.isFinite() && abs(it)<=1000 }) { "Invalid geometry" }
-        require(e.dimensions.width>0 && e.dimensions.height>0 && e.dimensions.depth>=0)
+        require(e.dimensions.width in Double.MIN_VALUE..100.0 && e.dimensions.height in Double.MIN_VALUE..100.0 && e.dimensions.depth in 0.0..100.0) { "Invalid dimensions" }
         require(e.transform.isEmpty() || (e.transform.size==16 && e.transform.all { it.isFinite() }))
         if(e.transform.size==16) {
             require(abs(e.transform[12]-e.pose.x)<.001 && abs(e.transform[14]-e.pose.z)<.001) { "Transform/pose mismatch" }
@@ -144,7 +162,8 @@ fun decodeRoom(text: String): Room {
             require(abs(sin(yaw-e.pose.yaw))<.001 && cos(yaw-e.pose.yaw)>.999) { "Transform orientation mismatch" }
         }
     }
-    require(r.boundary.all { it.x.isFinite() && it.z.isFinite() })
+    require(r.objects.all { it.dimensions.valid() }) { "Object footprint dimensions must be positive" }
+    require(r.boundary.size <= MAX_BOUNDARY_POINTS && r.boundary.all { it.x.isFinite() && it.z.isFinite() && abs(it.x) <= 1000 && abs(it.z) <= 1000 }) { "Invalid boundary geometry" }
     require(!r.boundaryComplete || validPolygon(r.boundary)) { "Invalid boundary" }
     if(r.boundaryComplete) return r
     val b=inferBoundary(r.walls)

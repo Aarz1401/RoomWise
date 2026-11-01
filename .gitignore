@@ -9,3 +9,5 @@ xcuserdata/
 iosApp/Generated/
 *.log
 .tools/
+config.local.properties
+build/

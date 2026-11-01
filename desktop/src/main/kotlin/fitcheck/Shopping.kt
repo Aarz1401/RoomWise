@@ -24,39 +24,44 @@ private fun loadLaptopLocalCredentials(): Map<String, String> {
                     val (rawKey, rawValue) = line.split('=', limit = 2)
                     val key = rawKey.trim()
                     val value = rawValue.trim().removeSurrounding("\"").removeSurrounding("'").trim()
-                    if (key in setOf("OPENAI_API_KEY", "TAVILY_API_KEY") && value.isNotEmpty()) key to value else null
+                    if (key in setOf("GROQ_API_KEY", "GROQ_MODEL", "TAVILY_API_KEY") && value.isNotEmpty()) key to value else null
                 }
                 .toMap()
         }
     }.getOrDefault(emptyMap())
 }
 
-class RuntimeConfig {
-    private val localCredentials = loadLaptopLocalCredentials()
-    private val initialLlmKey = System.getenv("FITCHECK_LLM_KEY")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: localCredentials["OPENAI_API_KEY"].orEmpty()
+class RuntimeConfig(
+    environment: Map<String, String> = System.getenv(),
+    localCredentials: Map<String, String> = loadLaptopLocalCredentials()
+) {
+    private val initialLlmKey = environment["GROQ_API_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
+        ?: environment["FITCHECK_LLM_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localCredentials["GROQ_API_KEY"].orEmpty()
     var provider by mutableStateOf(
-        System.getenv("FITCHECK_PROVIDER")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (initialLlmKey.isNotEmpty()) "openai" else "fixture"
+        environment["FITCHECK_PROVIDER"]?.trim()?.lowercase()?.takeIf { it in listOf("fixture", "local", "groq") }
+            ?: "fixture"
     )
     var model by mutableStateOf(
-        System.getenv("FITCHECK_MODEL")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (provider == "openai") "gpt-4o" else ""
+        environment["GROQ_MODEL"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: environment["FITCHECK_MODEL"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localCredentials["GROQ_MODEL"]?.takeIf { it.isNotBlank() } ?: "openai/gpt-oss-20b"
     )
     var llmKey by mutableStateOf(initialLlmKey)
     var tavilyKey by mutableStateOf(
-        System.getenv("FITCHECK_TAVILY_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+        environment["TAVILY_API_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: environment["FITCHECK_TAVILY_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: localCredentials["TAVILY_API_KEY"].orEmpty()
     )
 }
 @Composable fun ConnectionDialog(c:RuntimeConfig,dismiss:()->Unit) {
     AlertDialog(onDismissRequest=dismiss,title={Text("Desktop connections")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("Keys are for shopping features only. Environment values take precedence; otherwise this demo loads the repository's tracked config.local.properties file. Keys are not bundled into Release iOS builds.")
-        OutlinedTextField(c.provider,{c.provider=it.trim()},label={Text("LLM provider: fixture / openai / anthropic")})
-        OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Provider model ID (e.g. gpt-4o or claude-3-5-sonnet-20241022)")})
-        OutlinedTextField(c.llmKey,{c.llmKey=it},label={Text("Application LLM key")},visualTransformation=PasswordVisualTransformation())
-        OutlinedTextField(c.tavilyKey,{c.tavilyKey=it},label={Text("Tavily search key")},visualTransformation=PasswordVisualTransformation())
-        Text("Saved mode never calls providers. Live search needs Tavily; natural-language AI uses the selected provider. Clear keys after your demo.")
+        Text("Sample mode needs no account or key. For optional live search, use your own Tavily and Groq free-plan keys. Each account has quotas; RoomWise does not subscribe to or upgrade any plan.")
+        OutlinedTextField(c.provider,{c.provider=it.trim().lowercase()},label={Text("Parser: fixture / local / groq")})
+        OutlinedTextField(c.model,{c.model=it.trim()},label={Text("Groq model ID")})
+        OutlinedTextField(c.llmKey,{c.llmKey=it.trim()},label={Text("Groq key (optional for local parsing)")},visualTransformation=PasswordVisualTransformation())
+        OutlinedTextField(c.tavilyKey,{c.tavilyKey=it.trim()},label={Text("Tavily search key")},visualTransformation=PasswordVisualTransformation())
+        Text("Keys stay in memory for this session unless you supplied your own ignored config.local.properties file. Environment values take precedence. Live search sends the request to Tavily and, with Groq selected, to Groq; room geometry is not sent. Sample mode never calls either provider.")
     }},confirmButton={Button(onClick=dismiss) {Text("Done")}},dismissButton={TextButton(onClick={c.llmKey="";c.tavilyKey=""}) {Text("Clear keys")}})
 }
 data class StoreResult(val products:List<Product>,val status:String)
@@ -67,20 +72,14 @@ class ShoppingSession(val room:Room,val saved:Boolean,val config:RuntimeConfig,v
         if(!saved) {
             require(config.tavilyKey.isNotBlank()) {"Configure Tavily"}
             val tools=ShoppingTools(room,TavilyProvider(config.tavilyKey),log,onStore,onPreview)
-            if(config.provider=="anthropic") {
+            require(config.provider in listOf("fixture", "local", "groq")) {"Select local or Groq parsing"}
+            if(config.provider=="groq") {
                 require(config.llmKey.isNotBlank() && config.model.isNotBlank())
-                log("Started Koog shopping agent (Anthropic)")
-                try {AnthropicShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
+                log("Started Koog shopping agent (Groq)")
+                try {GroqShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
                 catch(_:TimeoutCancellationException) {log("Agent time limit reached; completing bounded retailer retrieval")}
                 catch(e:CancellationException) {throw e}
-                catch(_:Exception) {log("Agent connection failed; preserving completed results")}
-            } else if(config.provider=="openai") {
-                require(config.llmKey.isNotBlank() && config.model.isNotBlank())
-                log("Started Koog shopping agent (OpenAI)")
-                try {OpenAIShoppingAgent(config.llmKey,config.model).run(prompt,tools)}
-                catch(_:TimeoutCancellationException) {log("Agent time limit reached; completing bounded retailer retrieval")}
-                catch(e:CancellationException) {throw e}
-                catch(_:Exception) {log("Agent connection failed; preserving completed results")}
+                catch(_:Exception) {log("Groq unavailable or quota reached; using local parsing and preserving results")}
             }
             if(tools.preferences==null) {
                 val fallback=parseFixtureRequest(prompt)

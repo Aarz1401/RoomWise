@@ -1,29 +1,16 @@
-# RoomWise Demo (about three minutes)
+# RoomWise walkthrough
 
-1. **iPhone, Scan & Quality Check:**
-   - “This is the actual room.” Open RoomWise on the LiDAR iPhone.
-   - Start RoomPlan capture, scan walls, openings, and furniture, and tap **Finish scan**.
-   - Review the room: complete rooms with closed boundaries show `COMPLETE`. Partial scans (e.g. 2 walls) show `PARTIAL` with a clear warning that boundary fit cannot be confirmed.
-   - Tap **Accept scan** (or **Use partial scan**). The selected chair pose immediately recenters to the valid region so it never disappears off-canvas.
+The project can be demonstrated from a clean clone with no physical device or provider account.
 
-2. **iPhone, In-App Shopping & Fit:**
-   - In saved mode, the UI clearly displays `SAMPLE DATA` badges and fixture links are labelled `Retailer home · sample`.
-   - Turn off saved mode. Search for: *“Black office chair with armrests under AED 400”*.
-   - When live retrieval completes, products display `LIVE RESULTS` badges and verified listing URLs with `Open product`.
-   - Show the complete scan in the 3D room view. Tap **AR Preview**, move the physical iPhone until ARKit finds a horizontal floor, then tap once to place the true-scale chair. In Simulator, identify the view honestly as **AR rehearsal mode** because camera tracking is unavailable there.
+1. Open the FitCheck scheme on an iPhone Simulator, or run `sh scripts/run-desktop.sh`.
+2. Start with the labelled sample room and sample chairs. Select a chair, rotate it, move it, and show the geometry result. Fit reflects captured floor footprints only.
+3. Open Edit and enter assembled dimensions. Show how a chair that crosses a wall or another object changes the fit result. Recenter restores a candidate placement, without claiming an optimal layout.
+4. On iPhone, Add chair accepts a name, optional retailer product URL, optional pasted listing text, and your own assembled dimensions. User-entered provenance survives relaunch.
+5. Import a validated room JSON and export it for transfer. A partial scan is visualized with boundary fit withheld. Invalid files preserve the current room.
+6. Optional automatic shopping: add personal Groq Free and Tavily Researcher keys in Connections, disable Sample mode, consent to sharing, and search. Groq interprets preferences; Tavily basic search supplies validated retailer listing evidence. Unobserved price/dimensions remain unknown. Missing Groq uses an honestly labelled offline parser.
+7. Explain limits: three basic Tavily requests reserved per search, 300 per install per UTC month, no retry/paid escalation, and retailer search links/manual entry when provider quotas fail.
+8. Help & Privacy exposes the policy, provider-sharing revocation, saved-data deletion, and support contact. Keys are cleared separately in Connections.
 
-3. **Mac Desktop Transfer & Koog Comparison (Alternative / Side-by-Side):**
-   - Tap **Export room JSON** on the iPhone, AirDrop or save the file, and import it into the RoomWise Desktop app.
-   - Show the same captured room in the Mac 3D view, then natural-language agent shopping via Koog with verified tool execution, activity events, and side-by-side comparison tables.
+Physical LiDAR scanning and real camera AR are optional hardware demonstrations. Simulator AR is explicitly labelled rehearsal. The AR chair is a simplified volume at the selected dimensions, rather than a retailer-specific 3D model.
 
-# Manual connection checklist (user runs live checks)
-
-- [ ] Start the iPhone or Desktop app with no keys: saved demo succeeds without network/AI usage, clearly marked `SAMPLE DATA`.
-- [ ] Open Connections and save keys securely to device Keychain.
-- [ ] Verify non-secret status indicates `OpenAI key saved` and `Tavily key saved`.
-- [ ] Turn saved mode off and run a search.
-- [ ] Verify explicit retailer outcomes for Amazon UAE, Noon UAE, and Temu.
-- [ ] Verify that live product cards retain exact product listing URLs and show `Open product`.
-- [ ] Verify that relaunching the app keeps saved live products as `SAVED LIVE RESULTS`, never resurrecting synthetic demo fixtures.
-- [ ] Verify that zero-result live searches remain `NO LIVE RESULTS` after relaunch.
-- [ ] Test the **Clear saved keys** action to ensure keys are purged from Keychain and memory.
+Do not use historical demo credentials. Live provider tests need the presenter’s own free accounts and are not part of the automated suite.

@@ -19,7 +19,9 @@ import kotlinx.serialization.Serializable
     val objects: List<RoomElement> = emptyList(), val boundary: List<Point> = emptyList(),
     val boundaryComplete: Boolean = false, val savedDemo: Boolean = false
 )
-@Serializable enum class ProductProvenance { FIXTURE, LIVE, SAVED_LIVE }
+// USER_ENTERED records a person's listing details; it must never imply that a
+// retailer API retrieved or independently verified the supplied facts.
+@Serializable enum class ProductProvenance { FIXTURE, LIVE, SAVED_LIVE, USER_ENTERED }
 @Serializable enum class ScanQuality { COMPLETE, PARTIAL, UNUSABLE }
 
 @Serializable enum class EvidenceStatus { SUPPORTED, UNSUPPORTED, UNKNOWN }

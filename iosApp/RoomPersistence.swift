@@ -8,179 +8,99 @@ enum CredentialSource {
     case none
 }
 
-/// Credentials manager with on-device Keychain persistence and local Debug fallback.
-/// Never written to UserDefaults, exported rooms, session JSON, or logs.
+/// User-supplied credentials stored only in Keychain or current app memory.
+/// Repository Debug configuration never overrides these runtime values.
 final class SessionCredentials: ObservableObject {
-    @Published var provider: String = "openai" // OpenAI only for this release
+    // Retained solely for the legacy, non-default shopping implementation.
+    @Published var provider: String = "openai"
     @Published var model: String = "gpt-4o"
     @Published var apiKey: String = ""
     @Published var tavilyKey: String = ""
+    @Published var groqKey: String = ""
+    @Published var groqModel: String = FreeShoppingParser.defaultModel
     @Published var statusMessage: String = ""
 
     let store: CredentialStore
-
-    #if DEBUG
-    private static var completeDebugCredentials: (openAI: String, tavily: String)? {
-        let openAI = LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let tavily = LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !openAI.isEmpty, !tavily.isEmpty else { return nil }
-        return (openAI, tavily)
-    }
-    #endif
 
     init(store: CredentialStore = KeychainCredentialStore()) {
         self.store = store
         reloadPreferredCredentials()
     }
 
-    /// Reloads the active credentials using the same precedence as app launch.
-    /// A complete repository credential pair is authoritative in Debug builds so
-    /// stale Keychain values from an earlier install cannot break the demo.
-    /// Release builds continue to use Keychain credentials only.
     func reloadPreferredCredentials() {
-        #if DEBUG
-        if let debugCredentials = Self.completeDebugCredentials {
-            apiKey = debugCredentials.openAI
-            tavilyKey = debugCredentials.tavily
-            return
-        }
-        #endif
-
-        let keychainOpenAI = store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !keychainOpenAI.isEmpty {
-            self.apiKey = keychainOpenAI
-        } else {
-            #if DEBUG
-            self.apiKey = LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            #else
-            self.apiKey = ""
-            #endif
-        }
-
-        let keychainTavily = store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !keychainTavily.isEmpty {
-            self.tavilyKey = keychainTavily
-        } else {
-            #if DEBUG
-            self.tavilyKey = LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            #else
-            self.tavilyKey = ""
-            #endif
-        }
+        apiKey = store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        tavilyKey = store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        groqKey = store.loadGroqKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    var openAISource: CredentialSource {
-        #if DEBUG
-        if Self.completeDebugCredentials != nil {
-            return .debugConfig
-        }
-        #endif
-        if let k = store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
-            return .keychain
-        }
-        #if DEBUG
-        if let d = LocalDebugSecrets.openAIKey?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
-            return .debugConfig
-        }
-        #endif
-        return .none
-    }
-
-    var tavilySource: CredentialSource {
-        #if DEBUG
-        if Self.completeDebugCredentials != nil {
-            return .debugConfig
-        }
-        #endif
-        if let k = store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
-            return .keychain
-        }
-        #if DEBUG
-        if let d = LocalDebugSecrets.tavilyKey?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
-            return .debugConfig
-        }
-        #endif
-        return .none
-    }
-
-    var hasOpenAIKey: Bool {
-        !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var hasTavilyKey: Bool {
-        !tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var hasOpenAISaved: Bool {
-        store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-    }
-
-    var hasTavilySaved: Bool {
-        store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-    }
+    var openAISource: CredentialSource { hasOpenAISaved ? .keychain : .none }
+    var tavilySource: CredentialSource { hasTavilySaved ? .keychain : .none }
+    var hasOpenAIKey: Bool { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasTavilyKey: Bool { !tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasGroqKey: Bool { !groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasOpenAISaved: Bool { store.loadOpenAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    var hasTavilySaved: Bool { store.loadTavilyKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
 
     var openAIStatus: String {
-        switch openAISource {
-        case .keychain:
-            return "OpenAI key saved in Keychain"
-        case .debugConfig:
-            return "OpenAI key loaded from local Debug config"
-        case .none:
-            return hasOpenAIKey ? "OpenAI key entered" : "Key missing"
+        hasOpenAISaved ? "OpenAI key saved in Keychain" : (hasOpenAIKey ? "OpenAI key entered" : "Key missing")
+    }
+    var tavilyStatus: String {
+        hasTavilySaved ? "Tavily key saved in Keychain" : (hasTavilyKey ? "Tavily key entered" : "Key missing")
+    }
+    var groqStatus: String {
+        if hasGroqKey, store.loadGroqKey()?.trimmingCharacters(in: .whitespacesAndNewlines) == groqKey.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return "Groq key saved in Keychain"
         }
+        return hasGroqKey ? "Groq key entered" : "Optional · offline parser available"
     }
 
-    var tavilyStatus: String {
-        switch tavilySource {
-        case .keychain:
-            return "Tavily key saved in Keychain"
-        case .debugConfig:
-            return "Tavily key loaded from local Debug config"
-        case .none:
-            return hasTavilyKey ? "Tavily key entered" : "Key missing"
-        }
+    func saveFreeKeys() throws {
+        try store.saveGroqKey(groqKey)
+        try store.saveTavilyKey(tavilyKey)
+        statusMessage = "Groq and Tavily keys saved in device Keychain"
+    }
+
+    func clearFreeKeys() throws {
+        try store.saveGroqKey("")
+        try store.saveTavilyKey("")
+        groqKey = ""
+        tavilyKey = ""
+        statusMessage = "Groq and Tavily keys cleared"
     }
 
     func saveToKeychain() throws {
         try store.saveOpenAIKey(apiKey)
         try store.saveTavilyKey(tavilyKey)
+        try store.saveGroqKey(groqKey)
         statusMessage = "Keys saved securely in device Keychain"
     }
 
     func clear() throws {
+        try store.clear()
         apiKey = ""
         tavilyKey = ""
+        groqKey = ""
         statusMessage = ""
-        try store.clear()
     }
 
-    /// Removes device-specific overrides while keeping a Debug build usable.
-    /// When repository Debug credentials exist, they become active immediately.
     func clearSavedOverrides() throws {
-        try store.clear()
-        reloadPreferredCredentials()
-        statusMessage = hasKeys
-            ? "Device overrides cleared; Debug credentials restored"
-            : "Device credentials cleared"
+        try clear()
+        statusMessage = "Device credentials cleared"
     }
 
-    var hasKeys: Bool {
-        !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    var hasKeys: Bool { hasOpenAIKey && hasTavilyKey }
 
+    // Validation for legacy ShoppingAgent callers; the free path uses Tavily only
+    // and treats Groq as optional, with explicit offline fallback.
     var validationError: String? {
         let p = provider.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard p == "openai" else {
-            return "Only OpenAI is supported on iOS for this release. Configured provider '\(provider)' is unsupported."
+            return "Only OpenAI is supported by the legacy iOS agent. Configured provider '\(provider)' is unsupported."
         }
-        if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "OpenAI API key is required. Configure in Connections."
-        }
-        if tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !hasTavilyKey {
             return "Tavily search key is required for retailer retrieval. Configure in Connections."
         }
-        if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if hasOpenAIKey && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Model ID is required (e.g. gpt-4o)."
         }
         return nil
@@ -302,6 +222,8 @@ enum RoomPersistence {
                 let loadedProvenance: ProductProvenance
                 if p.provenance == ProductProvenance.live || p.provenance == ProductProvenance.savedLive {
                     loadedProvenance = ProductProvenance.savedLive
+                } else if p.provenance == ProductProvenance.userEntered {
+                    loadedProvenance = ProductProvenance.userEntered
                 } else {
                     loadedProvenance = ProductProvenance.fixture
                 }
@@ -330,10 +252,12 @@ enum RoomPersistence {
 
         let selectedId = UserDefaults.standard.string(forKey: savedSelectedProductKey)
 
-        var pose = Pose(x: 2.0, z: 2.0, yaw: 0.0)
+        let selectedProduct = products.first { $0.id == selectedId } ?? products.first
+        var pose = GeometryKt.initialPlacement(room: room ?? DemoKt.demoRoom(), d: selectedProduct?.previewSize())
         if let poseData = UserDefaults.standard.data(forKey: savedChairPoseKey),
            let poseDict = (try? JSONSerialization.jsonObject(with: poseData)) as? [String: Double],
-           let x = poseDict["x"], let z = poseDict["z"], let yaw = poseDict["yaw"] {
+           let x = poseDict["x"], let z = poseDict["z"], let yaw = poseDict["yaw"],
+           x.isFinite, z.isFinite, yaw.isFinite, abs(x) < 10_000, abs(z) < 10_000 {
             pose = Pose(x: x, z: z, yaw: yaw)
         }
 
@@ -370,6 +294,14 @@ enum RoomPersistence {
         UserDefaults.standard.removeObject(forKey: savedChairPoseKey)
         UserDefaults.standard.removeObject(forKey: savedStatusesKey)
         UserDefaults.standard.removeObject(forKey: sampleModeKey)
+    }
+
+    /// Deletes all RoomWise room/search state and its temporary share file.
+    /// Provider credentials have a separate, explicit Keychain deletion action.
+    static func clearSavedData() {
+        clearSession()
+        let exportURL = FileManager.default.temporaryDirectory.appendingPathComponent("RoomWise-room.json")
+        try? FileManager.default.removeItem(at: exportURL)
     }
 
     /// Exports a validated room to a temporary JSON file for sharing.

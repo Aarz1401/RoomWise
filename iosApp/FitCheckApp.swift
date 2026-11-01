@@ -17,11 +17,14 @@ struct FitCheckApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .preferredColorScheme(.light)
         }
     }
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("roomwise_groq_tavily_search_consent_v2") private var liveSearchConsent = false
     @StateObject private var capture = RoomCaptureController()
     @StateObject private var credentials = SessionCredentials()
 
@@ -46,8 +49,12 @@ struct ContentView: View {
     @State private var showFileImporter: Bool = false
     @State private var editingProductForDims: Product? = nil
     @State private var detailsProduct: Product? = nil
-    @State private var statusBanner: String = "Sample room loaded · 3 sample chairs"
+    @State private var statusBanner: String = ""
     @State private var showSearchDetails: Bool = false
+    @State private var showHelp: Bool = false
+    @State private var showSearchConsent: Bool = false
+    @State private var showDeleteConfirmation: Bool = false
+    @State private var showAddChair = false
 
     init() {
         let saved = RoomPersistence.loadSession()
@@ -71,6 +78,7 @@ struct ContentView: View {
             "Noon UAE": "Sample fixture",
             "Temu": "Sample fixture"
         ])
+        _statusBanner = State(initialValue: saved == nil ? "Sample room · explore offline or scan your own space" : "Saved room and chair selection restored")
     }
 
     private var productProvenanceBadge: (text: String, color: Color) {
@@ -79,6 +87,9 @@ struct ContentView: View {
         }
         if products.isEmpty {
             return ("NO LIVE RESULTS", openingsAmber)
+        }
+        if products.allSatisfy({ $0.provenance == .userEntered }) {
+            return ("YOUR CHAIRS", forestGreen)
         }
         if products.allSatisfy({ $0.provenance == ProductProvenance.fixture }) {
             return ("SAMPLE DATA", Color.secondary)
@@ -150,22 +161,51 @@ struct ContentView: View {
                                 if let url = RoomPersistence.createExportFile(for: activeRoom) {
                                     exportURL = url
                                     showShareSheet = true
+                                } else {
+                                    statusBanner = "Could not export this room. Please try again."
                                 }
                             }) {
                                 Label("Export room file", systemImage: "square.and.arrow.up")
                             }
                             Divider()
-                            Button(action: { showConnections = true }) {
+                            Button(action: { cancelSearch(); showConnections = true }) {
                                 Label("Connections", systemImage: "key")
+                            }
+                            Button(action: { showHelp = true }) {
+                                Label("Help & Privacy", systemImage: "questionmark.circle")
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
                                 .font(.title3)
                                 .foregroundColor(forestGreen)
+                                .accessibilityLabel("Room actions")
                         }
                     }
                     .padding(.horizontal)
                     .padding(.top, 4)
+
+                    if activeRoom.savedDemo {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Know your space before you buy.")
+                                .font(.title2.bold())
+                                .foregroundColor(forestGreen)
+                            Text("Explore the sample below, or scan your room to check a chair against your walls and furniture.")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            Button { showScanSheet = true } label: {
+                                Label("Scan my room", systemImage: "viewfinder")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(forestGreen)
+                            Text("Room scanning requires an iPhone with LiDAR. Import and dimension previews work without it.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(sageSurface, in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal)
+                    }
 
                     // 2. Room Floor Plan & Placement Canvas
                     FloorPlanCanvas(
@@ -228,8 +268,13 @@ struct ContentView: View {
                             Toggle("Sample mode", isOn: Binding(
                                 get: { sampleMode },
                                 set: { newValue in
+                                    cancelSearch()
                                     sampleMode = newValue
-                                    RoomPersistence.saveSampleMode(newValue)
+                                    products = products.filter { $0.provenance != .fixture } + (newValue ? DemoKt.demoProducts() : [])
+                                    selectedProduct = products.first
+                                    chairPose = GeometryKt.initialPlacement(room: activeRoom, d: selectedProduct?.previewSize())
+                                    retailerStatuses = Dictionary(uniqueKeysWithValues: ["Amazon UAE", "Noon UAE", "Temu"].map { ($0, newValue ? "Sample fixture" : "Ready to search") })
+                                    statusBanner = newValue ? "Offline sample chairs loaded" : "Free-tier search uses your own Groq and Tavily accounts. You can also browse retailers directly."
                                     persistCurrentSession()
                                 }
                             ))
@@ -270,7 +315,26 @@ struct ContentView: View {
                                 .foregroundColor(.secondary)
                         }
 
+                        HStack {
+                            Text("Your shortlist").font(.headline)
+                            Spacer()
+                            Button { showAddChair = true } label: {
+                                Label("Add chair", systemImage: "plus")
+                            }
+                            .tint(forestGreen)
+                        }
+                        if !sampleMode {
+                            RetailerSearchLinksView(query: queryText)
+                        }
+
                         // Product Cards Shortlist
+                        if products.isEmpty {
+                            ContentUnavailableView(
+                                "No chairs yet",
+                                systemImage: "chair.lounge",
+                                description: Text("Search with free-tier keys, browse a retailer, or add a chair using your own measurements.")
+                            )
+                        }
                         VStack(spacing: 12) {
                             ForEach(products, id: \.id) { product in
                                 ProductCardView(
@@ -279,6 +343,7 @@ struct ContentView: View {
                                     isLowestPrice: isLowestPrice(product: product),
                                     onPreview: {
                                         selectedProduct = product
+                                        chairPose = GeometryKt.initialPlacement(room: activeRoom, d: product.previewSize())
                                         persistCurrentSession()
                                     },
                                     onEditDimensions: {
@@ -288,6 +353,16 @@ struct ContentView: View {
                                         detailsProduct = product
                                     }
                                 )
+                                .contextMenu {
+                                    Button("Remove from shortlist", role: .destructive) {
+                                        products.removeAll { $0.id == product.id }
+                                        if selectedProduct?.id == product.id {
+                                            selectedProduct = products.first
+                                            chairPose = GeometryKt.initialPlacement(room: activeRoom, d: selectedProduct?.previewSize())
+                                        }
+                                        persistCurrentSession()
+                                    }
+                                }
                             }
                         }
 
@@ -316,6 +391,7 @@ struct ContentView: View {
                 ScanSheetView(
                     controller: capture,
                     onAccept: { newRoom in
+                        cancelSearch()
                         activeRoom = newRoom
                         chairPose = GeometryKt.initialPlacement(room: newRoom, d: selectedProduct?.previewSize())
                         persistCurrentSession()
@@ -329,7 +405,31 @@ struct ContentView: View {
                 )
             }
             .sheet(isPresented: $showConnections) {
-                ConnectionsSheetView(credentials: credentials)
+                FreeConnectionsSheetView(credentials: credentials)
+            }
+            .sheet(isPresented: $showHelp) {
+                HelpPrivacyView(
+                    liveSearchConsent: liveSearchConsent,
+                    onRevokeConsent: {
+                        cancelSearch()
+                        liveSearchConsent = false
+                    },
+                    onDelete: {
+                        showHelp = false
+                        showDeleteConfirmation = true
+                    }
+                )
+            }
+            .sheet(isPresented: $showAddChair) {
+                AddChairSheetView { product in
+                    cancelSearch()
+                    sampleMode = false
+                    products = Array((products.filter { $0.provenance != .fixture } + [product]).suffix(50))
+                    selectedProduct = product
+                    chairPose = GeometryKt.initialPlacement(room: activeRoom, d: product.previewSize())
+                    statusBanner = "Chair added from your measurements. Verify assembled dimensions before buying."
+                    persistCurrentSession()
+                }
             }
             .sheet(isPresented: $showShareSheet) {
                 if let url = exportURL {
@@ -353,8 +453,13 @@ struct ContentView: View {
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json]) { result in
                 switch result {
                 case .success(let url):
-                    if let text = try? String(contentsOf: url),
+                    let scopedAccess = url.startAccessingSecurityScopedResource()
+                    defer { if scopedAccess { url.stopAccessingSecurityScopedResource() } }
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? Int.max
+                    if size <= 5_000_000,
+                       let text = try? String(contentsOf: url, encoding: .utf8),
                        let room = RoomPersistence.safeDecodeRoom(json: text) {
+                        cancelSearch()
                         activeRoom = room
                         chairPose = GeometryKt.initialPlacement(room: room, d: selectedProduct?.previewSize())
                         persistCurrentSession()
@@ -364,6 +469,41 @@ struct ContentView: View {
                     }
                 case .failure(let err):
                     statusBanner = "Import error: \(err.localizedDescription)"
+                }
+            }
+            .alert("Allow live search?", isPresented: $showSearchConsent) {
+                Button("Cancel", role: .cancel) {}
+                Button("Allow & Search") {
+                    liveSearchConsent = true
+                    performSearch()
+                }
+            } message: {
+                Text("Groq receives your chair request if a Groq key is configured. Tavily receives chair search requirements. Each key is sent only to its own provider for authentication. Use the providers’ free plans; limits apply. Room geometry and camera images are never sent to these providers. Revoke permission in Help & Privacy.")
+            }
+            .confirmationDialog("Delete saved rooms and searches?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+                Button("Delete local data", role: .destructive) {
+                    cancelSearch()
+                    RoomPersistence.clearSavedData()
+                    activeRoom = DemoKt.demoRoom()
+                    products = DemoKt.demoProducts()
+                    selectedProduct = products.first
+                    chairPose = GeometryKt.initialPlacement(room: activeRoom, d: selectedProduct?.previewSize())
+                    sampleMode = true
+                    queryText = ""
+                    searchLogs = []
+                    retailerStatuses = Dictionary(uniqueKeysWithValues: ["Amazon UAE", "Noon UAE", "Temu"].map { ($0, "Sample fixture") })
+                    liveSearchConsent = false
+                    statusBanner = "Local data deleted. Provider keys can be cleared in Connections."
+                }
+            } message: {
+                Text("Removes the saved room, products, placement, and search from this device. Files you exported and data already sent to providers are managed separately. Provider keys can be cleared in Connections.")
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    cancelSearch()
+                    persistCurrentSession()
+                    if case .scanning = capture.phase { capture.cancelScan() }
+                    if case .processing = capture.phase { capture.cancelScan() }
                 }
             }
         }
@@ -384,141 +524,154 @@ struct ContentView: View {
     // MARK: - Search Orchestration
 
     private func performSearch() {
-        searchTask?.cancel()
-        searchTask = nil
-
+        let query = String(queryText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+        guard !query.isEmpty else { return }
+        guard sampleMode || liveSearchConsent else {
+            showSearchConsent = true
+            return
+        }
+        cancelSearch()
         let requestId = UUID()
         activeRequestId = requestId
-        RoomPersistence.saveLastQuery(queryText)
+        queryText = query
         isSearching = true
-        searchLogs.removeAll()
-        searchLogs.append("Started search: \"\(queryText)\"")
+        searchLogs = []
 
         if sampleMode {
-            // Offline demo mode
-            let prefs = ProductExtractionKt.parseFixtureRequest(text: queryText)
-            searchLogs.append("Parsed fixture request: budget \(prefs.budget != nil ? "AED \(prefs.budget!)" : "none"), colour \(prefs.colour ?? "any")")
-            let demo = DemoKt.demoProducts()
-            products = demo
-            selectedProduct = demo.first
-            for store in ["Amazon UAE", "Noon UAE", "Temu"] {
-                retailerStatuses[store] = "Sample fixture"
-            }
-            statusBanner = "Sample products loaded (offline demo)"
+            let samples = DemoKt.demoProducts()
+            products = products.filter { $0.provenance != .fixture } + samples
+            selectedProduct = samples.first
+            chairPose = GeometryKt.initialPlacement(room: activeRoom, d: selectedProduct?.previewSize())
+            retailerStatuses = Dictionary(uniqueKeysWithValues: ["Amazon UAE", "Noon UAE", "Temu"].map { ($0, "Sample fixture") })
+            statusBanner = "Offline sample chairs loaded"
             isSearching = false
             persistCurrentSession()
             return
         }
-
-        // Live mode
-        if let err = credentials.validationError {
-            statusBanner = err
-            searchLogs.append("Missing credentials: \(err)")
-            if products.allSatisfy({ $0.provenance == ProductProvenance.fixture }) {
-                products = []
-                selectedProduct = nil
-                for store in ["Amazon UAE", "Noon UAE", "Temu"] {
-                    retailerStatuses[store] = "Key required"
-                }
-            }
-            showConnections = true
+        guard credentials.hasTavilyKey else {
             isSearching = false
+            statusBanner = "Add your free Tavily key in Connections, or use the retailer search links below."
+            showConnections = true
             return
         }
-
-        // Clear products for fresh live query so old products are not mistaken for new query results
-        products = []
-        selectedProduct = nil
-        for store in ["Amazon UAE", "Noon UAE", "Temu"] {
-            retailerStatuses[store] = "Searching…"
-        }
-        statusBanner = "Searching retailers for \"\(queryText)\"…"
-
-        searchTask = Task {
+        let tavilyKey = credentials.tavilyKey
+        let groqKey = credentials.groqKey
+        let model = credentials.groqModel
+        products = products.filter { $0.provenance == .userEntered }
+        selectedProduct = products.first
+        retailerStatuses = Dictionary(uniqueKeysWithValues: ["Amazon UAE", "Noon UAE", "Temu"].map { ($0, "Waiting…") })
+        statusBanner = "Preparing search…"
+        searchTask = Task { @MainActor in
             do {
-                let agent = ShoppingAgent()
-                _ = try await agent.run(
-                    requestId: requestId,
-                    prompt: queryText,
-                    room: activeRoom,
-                    credentials: credentials,
-                    onStatus: { id, msg in
-                        DispatchQueue.main.async {
-                            guard id == self.activeRequestId else { return }
-                            self.searchLogs.append(msg)
-                            self.statusBanner = msg
+                let parsed = try await FreeShoppingParser.parse(prompt: query, groqKey: groqKey, model: model)
+                guard activeRequestId == requestId else { return }
+                searchLogs.append(parsed.engineLabel)
+                searchLogs.append(parsed.note)
+                let preferences = parsed.preferences
+                searchLogs.append("Requirements: chair; colour \(preferences.colour ?? "any"); budget \(preferences.budget.map { "\(preferences.currency) \($0.doubleValue)" } ?? "not set"); features \(preferences.requiredFeatures.joined(separator: ", ")); maximum width \(preferences.maxWidth.map { "\($0.doubleValue) m" } ?? "not set"); maximum depth \(preferences.maxDepth.map { "\($0.doubleValue) m" } ?? "not set").")
+                statusBanner = "Searching retailers · \(parsed.engineLabel)"
+                try await FreeCatalogSearch().run(
+                    preferences: parsed.preferences,
+                    tavilyKey: tavilyKey,
+                    onStoreUpdate: { store, found, status in
+                        guard activeRequestId == requestId else { return }
+                        retailerStatuses[store] = status
+                        products = products.filter { $0.retailer != store || $0.provenance == .userEntered } + found
+                        if selectedProduct == nil, let first = found.first {
+                            selectedProduct = first
+                            chairPose = GeometryKt.initialPlacement(room: activeRoom, d: first.previewSize())
                         }
+                        persistCurrentSession()
                     },
-                    onStoreUpdate: { id, store, prods, status in
-                        DispatchQueue.main.async {
-                            guard id == self.activeRequestId else { return }
-                            self.retailerStatuses[store] = status
-                            if !prods.isEmpty {
-                                var current = self.products.filter { $0.retailer != store }
-                                current.append(contentsOf: prods)
-                                self.products = current
-                                if self.selectedProduct == nil || self.selectedProduct?.retailer == store {
-                                    self.selectedProduct = prods.first
-                                }
-                            }
-                        }
-                    },
-                    onPreview: { id, prodId, pose in
-                        DispatchQueue.main.async {
-                            guard id == self.activeRequestId else { return }
-                            if let found = self.products.first(where: { $0.id == prodId }) {
-                                self.selectedProduct = found
-                                self.chairPose = pose
-                            }
-                        }
-                    },
-                    onDiagnostic: { id, diag in
-                        DispatchQueue.main.async {
-                            guard id == self.activeRequestId else { return }
-                            self.searchLogs.append(diag)
-                        }
+                    onDiagnostic: { message in
+                        guard activeRequestId == requestId else { return }
+                        searchLogs.append(message)
                     }
                 )
-                DispatchQueue.main.async {
-                    guard requestId == self.activeRequestId else { return }
-                    self.statusBanner = self.products.isEmpty ? "0 verified products found for \"\(self.queryText)\"" : "\(self.products.count) products retrieved"
-                    self.isSearching = false
-                    self.persistCurrentSession()
-                }
+                guard activeRequestId == requestId else { return }
+                let count = products.filter { $0.provenance == .live }.count
+                statusBanner = count == 0 ? "No matching indexed listings. Try the retailer search links or add a chair yourself." : "\(count) listings from search evidence. Confirm offer and dimensions with the retailer."
             } catch is CancellationError {
-                DispatchQueue.main.async {
-                    guard requestId == self.activeRequestId else { return }
-                    self.statusBanner = "Search cancelled; previous state preserved."
-                    self.searchLogs.append("Search was cancelled.")
-                    self.isSearching = false
-                }
+                guard activeRequestId == requestId else { return }
+                statusBanner = "Search cancelled"
             } catch {
-                DispatchQueue.main.async {
-                    guard requestId == self.activeRequestId else { return }
-                    self.statusBanner = "Search error: \(error.localizedDescription)"
-                    self.searchLogs.append("Error: \(error.localizedDescription)")
-                    self.isSearching = false
-                }
+                guard activeRequestId == requestId else { return }
+                statusBanner = error.localizedDescription
+                searchLogs.append(error.localizedDescription)
             }
+            guard activeRequestId == requestId else { return }
+            isSearching = false
+            searchTask = nil
+            persistCurrentSession()
         }
     }
     private func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+        persistCurrentSession()
         activeRequestId = UUID() // Immediately invalidate any in-flight callbacks
         isSearching = false
         statusBanner = "Search cancelled"
     }
 
     private func isLowestPrice(product: Product) -> Bool {
-        guard let price = product.price?.doubleValue, price > 0 else { return false }
+        guard let price = product.price?.doubleValue, price > 0, product.currency != nil else { return false }
         guard product.previewSize() != nil else { return false }
         let validPrices = products.compactMap { p -> Double? in
-            guard p.previewSize() != nil else { return nil }
-            return p.price?.doubleValue
+            guard p.previewSize() != nil, p.currency == product.currency,
+                  let candidate = p.price?.doubleValue, candidate > 0 else { return nil }
+            return candidate
         }
         guard let minPrice = validPrices.min() else { return false }
         return abs(price - minPrice) < 0.01
+    }
+}
+
+struct HelpPrivacyView: View {
+    @Environment(\.dismiss) private var dismiss
+    let liveSearchConsent: Bool
+    let onRevokeConsent: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Get started") {
+                    Label("Scan on a LiDAR iPhone, or import a RoomWise JSON file from Room actions.", systemImage: "viewfinder")
+                    Label("Select a chair and drag it in the room. Rotate or recenter it with the placement controls.", systemImage: "move.3d")
+                    Label("Use Edit to enter assembled dimensions from a seller’s listing. Dimensions are width × depth × height.", systemImage: "ruler")
+                    Label("AR shows a simplified chair at the entered dimensions, rather than the seller’s exact design.", systemImage: "arkit")
+                }
+                Section("Understanding fit") {
+                    Text("Fit checks compare the chair’s floor footprint with captured walls and recognized furniture. A partial scan cannot confirm the room boundary. Always measure before buying: hidden obstacles, movement, overhead clearance, delivery routes, and door swings are not checked.")
+                    Text("Sample rooms and sample chairs are synthetic examples. Live prices, availability, and dimensions can change; confirm them on the retailer’s site.")
+                }
+                Section("Privacy policy · November 1, 2026") {
+                    Text("RoomWise saves your room geometry, search, products, and placement locally in app storage. The operating system may include this data in device backups. Camera images are used for RoomPlan and AR; RoomWise does not upload or save camera photos.")
+                    Text("Sample mode, room scanning, dimension editing, and fit checks work without provider accounts. Automatic retailer search is optional and uses your own Tavily free-tier key. A Groq free-tier key enables a hosted LLM to interpret your request on any supported phone. Free plans have quotas; RoomWise does not upgrade accounts or switch to paid providers.")
+                    Text("After your permission, Groq receives your chair request if configured. Tavily receives derived chair search requirements. Each key is sent only to its respective provider to authenticate requests. Neither provider receives room geometry, camera images, room counts, or placement data. Their policies apply to requests linked to your provider account.")
+                    Text("Keys are stored in this device’s Keychain. They are sent only to their respective provider to authenticate requests. Keys are not included in room exports. RoomWise has no advertising, tracking, analytics SDK, or developer-operated account service.")
+                    Text("Exported room files contain private geometry. Sharing a file is your choice; copies outside the app must be deleted separately. Retailer links open external websites with their own policies.")
+                    Link("Groq privacy policy", destination: URL(string: "https://groq.com/privacy-policy/")!)
+                    Link("Tavily privacy policy", destination: URL(string: "https://www.tavily.com/privacy")!)
+                }
+                Section("Your data") {
+                    Text(liveSearchConsent ? "Live search sharing is allowed." : "Live search sharing is off. You will be asked before any live search.")
+                    if liveSearchConsent {
+                        Button("Revoke live search permission") { onRevokeConsent(); dismiss() }
+                    }
+                    Text("Clear provider keys in Connections. Deleting local data does not delete requests already handled by providers; use their account controls for that data.")
+                    Button("Delete saved rooms & searches", role: .destructive, action: onDelete)
+                }
+                Section {
+                    Link("Contact RoomWise support", destination: URL(string: "mailto:info.roomwise@gmail.com")!)
+                    LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"))")
+                }
+            }
+            .navigationTitle("Help & Privacy")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
     }
 }
 
@@ -552,6 +705,10 @@ struct ProductCardView: View {
                     Text("Sample fixture")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
+                } else if product.provenance == .userEntered {
+                    Text("User-entered")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(forestGreen)
                 } else if product.provenance == ProductProvenance.savedLive {
                     Text("Saved live result")
                         .font(.system(size: 10, weight: .semibold))
@@ -643,7 +800,7 @@ struct ProductCardView: View {
 
                 Spacer()
 
-                if let url = URL(string: product.url) {
+                if !product.url.isEmpty, let url = URL(string: product.url) {
                     if product.provenance == ProductProvenance.fixture {
                         Link("Retailer home · sample ↗", destination: url)
                             .font(.caption)
@@ -701,7 +858,7 @@ struct ScanSheetView: View {
                         Text("Scan your room")
                             .font(.title3.bold())
                             .foregroundColor(forestGreen)
-                        Text("Capture the room using your iPhone’s LiDAR scanner, then review and preview chairs directly on your phone.")
+                        Text(RoomCaptureSession.isSupported ? "Capture all walls and furniture using LiDAR, then review the scan before using it. Keep the room well lit and move slowly." : "This iPhone does not support LiDAR room scanning. You can still import a room file, explore the sample room, and preview chair dimensions.")
                             .font(.subheadline)
                             .multilineTextAlignment(.center)
                             .foregroundColor(.secondary)
@@ -713,6 +870,7 @@ struct ScanSheetView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(forestGreen)
                         .controlSize(.large)
+                        .disabled(!RoomCaptureSession.isSupported)
                         Spacer()
                     }
 
@@ -863,6 +1021,10 @@ struct ScanSheetView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(forestGreen)
+                        if AVCaptureDevice.authorizationStatus(for: .video) == .denied,
+                           let settings = URL(string: UIApplication.openSettingsURLString) {
+                            Link("Open camera settings", destination: settings)
+                        }
                         Spacer()
                     }
                 }
@@ -894,127 +1056,6 @@ struct ScanSheetView: View {
 
 // MARK: - Connections Sheet View
 
-struct ConnectionsSheetView: View {
-    @ObservedObject var credentials: SessionCredentials
-    @Environment(\.dismiss) private var dismiss
-    @State private var saveMessage: String = ""
-
-    private var usesRepositoryDebugCredentials: Bool {
-        guard case .debugConfig = credentials.openAISource else { return false }
-        guard case .debugConfig = credentials.tavilySource else { return false }
-        return true
-    }
-
-    private var connectionFooter: String {
-        if usesRepositoryDebugCredentials {
-            return "Repository demo credentials are already loaded for this Debug build. Saved device keys are ignored so a clone can run without setup. Credentials are not included in exported rooms or app logs."
-        }
-        #if DEBUG
-        return "Credentials entered here are saved in this device’s Keychain. Credentials are not included in exported rooms or app logs."
-        #else
-        return "Credentials entered here are saved in this device’s Keychain. Credentials are not included in exported rooms or app logs."
-        #endif
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section(
-                    header: Text("Runtime Connections"),
-                    footer: Text(connectionFooter)
-                ) {
-                    HStack {
-                        Text("LLM Provider")
-                        Spacer()
-                        Text("OpenAI")
-                            .foregroundColor(.secondary)
-                    }
-
-                    if usesRepositoryDebugCredentials {
-                        HStack {
-                            Text("Model")
-                            Spacer()
-                            Text(credentials.model)
-                                .foregroundColor(.secondary)
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Demo connections ready", systemImage: "checkmark.shield.fill")
-                                .font(.headline)
-                                .foregroundColor(forestGreen)
-                            Text("OpenAI and Tavily are configured. No key entry is required on this device.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    } else {
-                        TextField("Model ID (e.g. gpt-4o)", text: $credentials.model)
-                        SecureField("OpenAI API Key", text: $credentials.apiKey)
-                        SecureField("Tavily Search Key", text: $credentials.tavilyKey)
-                    }
-                }
-
-                Section(header: Text("Credential Status")) {
-                    HStack {
-                        Text("OpenAI")
-                        Spacer()
-                        Text(credentials.openAIStatus)
-                            .foregroundColor(credentials.hasOpenAIKey ? forestGreen : openingsAmber)
-                            .font(.caption)
-                    }
-                    HStack {
-                        Text("Tavily")
-                        Spacer()
-                        Text(credentials.tavilyStatus)
-                            .foregroundColor(credentials.hasTavilyKey ? forestGreen : openingsAmber)
-                            .font(.caption)
-                    }
-                    if !saveMessage.isEmpty {
-                        Text(saveMessage)
-                            .font(.caption)
-                            .foregroundColor(forestGreen)
-                    }
-                }
-
-                if !usesRepositoryDebugCredentials {
-                    Section {
-                        Button("Save securely to Keychain") {
-                            do {
-                                try credentials.saveToKeychain()
-                                saveMessage = "Credentials saved securely to Keychain."
-                            } catch {
-                                saveMessage = "Keychain error: \(error.localizedDescription)"
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(forestGreen)
-                        .disabled(!credentials.hasKeys)
-
-                        if credentials.hasOpenAISaved || credentials.hasTavilySaved {
-                            Button("Clear saved keys", role: .destructive) {
-                                do {
-                                    try credentials.clearSavedOverrides()
-                                    saveMessage = credentials.statusMessage
-                                } catch {
-                                    saveMessage = "Error clearing keys: \(error.localizedDescription)"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Connections")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Edit Dimensions Sheet View
 
 struct EditDimensionsSheetView: View {
@@ -1025,6 +1066,13 @@ struct EditDimensionsSheetView: View {
     @State private var widthCm: String = ""
     @State private var depthCm: String = ""
     @State private var heightCm: String = ""
+
+    private var validDimensions: Bool {
+        [widthCm, depthCm, heightCm].allSatisfy {
+            guard let value = Double($0.replacingOccurrences(of: ",", with: ".")) else { return false }
+            return value.isFinite && value > 0 && value <= 1000
+        }
+    }
 
     init(product: Product, onSave: @escaping (Product) -> Void) {
         self.product = product
@@ -1043,21 +1091,21 @@ struct EditDimensionsSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("Assembled Dimensions (cm)"), footer: Text("Manual dimensions will be explicitly labelled as user-entered and will enable room preview.")) {
+                Section(header: Text("Assembled Dimensions (cm)"), footer: Text("Enter each assembled dimension between 0 and 1,000 cm. Check the seller’s listing, not the package size. Your measurements are labelled as user-entered.")) {
                     HStack {
                         Text("Width:")
                         TextField("cm", text: $widthCm)
-                            .keyboardType(.numberPad)
+                            .keyboardType(.decimalPad)
                     }
                     HStack {
                         Text("Depth:")
                         TextField("cm", text: $depthCm)
-                            .keyboardType(.numberPad)
+                            .keyboardType(.decimalPad)
                     }
                     HStack {
                         Text("Height:")
                         TextField("cm", text: $heightCm)
-                            .keyboardType(.numberPad)
+                            .keyboardType(.decimalPad)
                     }
                 }
             }
@@ -1069,8 +1117,10 @@ struct EditDimensionsSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        if let w = Double(widthCm), let d = Double(depthCm), let h = Double(heightCm),
-                           w > 0, d > 0, h > 0 {
+                        if validDimensions,
+                           let w = Double(widthCm.replacingOccurrences(of: ",", with: ".")),
+                           let d = Double(depthCm.replacingOccurrences(of: ",", with: ".")),
+                           let h = Double(heightCm.replacingOccurrences(of: ",", with: ".")) {
                             let dims = Dimensions(width: w / 100.0, depth: d / 100.0, height: h / 100.0)
                             let evidence = SizeEvidence(
                                 size: dims,
@@ -1103,6 +1153,7 @@ struct EditDimensionsSheetView: View {
                             dismiss()
                         }
                     }
+                    .disabled(!validDimensions)
                 }
             }
         }

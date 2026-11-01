@@ -1,53 +1,40 @@
-# RoomWise Validation Record
+# Verification evidence — November 1, 2026
 
-## Current Verified Baseline
+This record covers the standalone GitHub source with hosted free-tier Groq request interpretation and Tavily basic search. It does not depend on the author's phone, provider credentials, server, or Apple Intelligence.
 
-### 1. Automated Tests Passed
-- **Kotlin Multiplatform Shared Tests (`:shared:jvmTest`)**: 9 tests passing.
-  - Dimension parsing and units validation
-  - Rotated extents and bounding calculations
-  - Full-footprint boundary containment
-  - Rotated overlap and collision checks
-  - Concave boundary intrusion detection
-  - Incomplete scan boundary handling and scan quality classification (`COMPLETE`, `PARTIAL`, `UNUSABLE`)
-  - Room round-trip encoding and decoding
-  - RoomPlan transform/yaw calculations
-  - Budget checks, missing prices, package vs assembled dimensions
-- **Desktop Shopping Tests (`:desktop:test`)**: 8 tests passing.
-  - Deterministic product fact extraction
-  - Package dimension rejection
-  - Conflicting price/size handling
-  - Unknown comfort status
-  - Retailer URL domain constraints
-  - Per-store failure isolation
-  - Search cancellation
-  - Koog agent tool registry and bounded execution
-- **Desktop UI Smoke Tests (`:desktop:test`)**: 2 tests passing.
-  - Offscreen Compose rendering and snapshot test (`desktop/build/ui-smoke.png`)
-- **iOS Unit Tests (`FitCheckTests` target via XCTest on iOS Simulator)**: 13 tests passing.
-  - Case-insensitive chair matching (`chair`, `Chair`, `OFFICE CHAIR`, Arabic `كرسي`, non-chair rejection)
-  - Retailer domain constraints and exact product URL retention
-  - Sample homepage behavior (homepage URLs never accepted as product listings)
-  - Persisted fixture and live product provenance (`FIXTURE`, `LIVE`, `SAVED_LIVE`)
-  - Zero-result live search surviving relaunch without demo resurrection
-  - Missing credentials validation and actionable error messages
-  - Stale request callback isolation
-  - Production scan cancellation and lifecycle guards
-  - Scan quality classification (two-wall scan classified as `PARTIAL` with boundary fit withheld; closed scan classified as `COMPLETE`)
-  - New room recenter behavior (resets chair pose from stale/outside position into valid bounds)
-  - Corrupt persisted room/product recovery
-  - CredentialStore Keychain operations (save, load, clear)
-  - Secret leakage regression (fake keys never leaked into serialized room, products, or session JSON)
-- **Unsigned iPhone Device Target**: Compiled cleanly against iOS SDK for `iphoneos`.
+## Automated evidence
 
-### 2. Physical Device Status (Aadil's iPhone 16 Pro)
-- RoomPlan scan lifecycle was executed on hardware and produced a scan.
-- The captured scan contains 2 walls, 0 openings, 3 detected objects, and `boundaryComplete = false`.
-- The scan quality engine correctly classifies this as `PARTIAL` and withholds boundary fit.
-- The chair pose is automatically recentered to prevent off-canvas disappearance.
-- Local Keychain credential storage (`CredentialStore`) is configured using `dev.fitcheck.prototype.credentials`.
+| Check | Result |
+| --- | --- |
+| Shared Kotlin JVM tests | 13 passed |
+| Desktop shopping/provider tests | 11 passed |
+| Desktop Compose UI smoke tests | 2 passed |
+| iPhone XCTest suite | 41 passed |
+| iPhone unsigned device build | Succeeded |
+| Clean public checkout | Unsigned device build and all 41 XCTest tests passed with no pre-existing generated compatibility source |
+| Final unsigned Release archive | Succeeded, version 1.0.0 (1) |
+| iPhone hosted renders | 10 images captured across 375×812 and 430×932 viewports |
+| Source/resource/credential checks | Passed |
+| Public GitHub Actions | [Passed](https://github.com/Ansester/RoomWise/actions/runs/41286710634) for source revision `8da670f` |
 
-### 3. Live Provider Status (Unverified - Requires User Credentials)
-- Natural language agent and Tavily retailer retrieval require private user credentials.
-- No live application credentials are hardcoded or tracked in the repository.
-- A deterministic fallback parser is provided on iOS when OpenAI is unconfigured or unavailable, allowing live Tavily retailer queries to proceed.
+Commands: `sh scripts/check.sh`, `sh scripts/check-ios.sh`, `sh scripts/release-check.sh`. The suites cover geometry/concave boundaries, ambiguous scan joins, bounded file import, retailer URL constraints, manual listing provenance, local persistence, Keychain separation, stale/cancelled requests, provider errors, and secret-exclusion regressions. Hosted render images cover the initial screen, help/privacy, dimensions, free-provider settings, and manual chair entry; representative exports were visually inspected. Hosted rendering does not exercise full touch navigation, camera, or AR tracking.
+
+Provider tests use local HTTP mocks, with no live credentials or paid requests. They verify Groq's endpoint/model/schema and single-request/offline fallback; Tavily basic-only requests, no extraction/advanced retries, a maximum of three retailer calls, upfront local quota reservations, month rollover, quota failure/cancellation, and no implicit paid escalation. Groq receives only requirements; room/catalog/fit tools stay local. Source is configured from official provider documentation; authenticated live endpoint behavior remains untested in this run.
+
+The first hosted-render run found an overly coarse blank-image assertion on the compact Add Chair form. The exported image was visually correct. Sampling was increased from 32×32 to 128×128 to retain thin form text, while preserving contrast and nonempty-content assertions; the corrected suite passed.
+
+The public-documentation audit added a SceneKit regression checking the schematic AR chair's aggregate width/depth/height, ground plane, and centering across three dimension sets. The node is normalized inside an unscaled placement container. This checks model geometry, not physical AR tracking. The desktop entry script now delegates to the credential-isolating launcher; a host-specific desktop JAR was built successfully.
+
+## Local release packaging
+
+The project contains a RoomWise icon, version/build metadata, privacy manifest, shared schemes, and a repeatable `scripts/archive-ios.sh --unsigned` command. Release archives are local build artifacts, not an App Store submission or an installable signed IPA. The final unsigned archive was built successfully and its version, icon/resource metadata, iPhone targeting, privacy manifest, nil-only credential stub, and absence of known local credentials were checked. Signing, enrollment, hosting support URLs, and store submission are optional future work, separate from repository completion.
+
+The source is public at [Ansester/RoomWise](https://github.com/Ansester/RoomWise). [Public CI run 41286710634](https://github.com/Ansester/RoomWise/actions/runs/41286710634) passed for revision `8da670f` on the standard macOS 26 ARM64 runner with Xcode 26.6: source/resource checks, shared/desktop checks, unsigned device compilation, and all 41 iOS XCTest tests succeeded. Subsequent documentation-only updates do not change that tested application code. The workflow deliberately skips private repositories. No application, support website, or App Store distribution was deployed.
+
+## Boundaries
+
+- Live Groq/Tavily calls need each user's own free accounts/keys. Provider quotas and free plans can change; local counters do not determine account billing status or quota shared with other devices/apps.
+- Retailer discovery uses indexed product pages, not exhaustive or authoritative Amazon catalog access. Search snippets can omit dimensions/prices; missing or ambiguous facts remain unknown.
+- Current RoomPlan and real-camera AR behavior were not reverified on a physical iPhone in this run. The repository can build, run samples, and execute automated tests without one. Hardware checks are optional and documented in `DEVICE_ACCEPTANCE.md`.
+- Fit checks only cover captured floor footprints and recognized objects; they are not real-world clearance or purchase guarantees.
+- The current tracked source excludes keys and all iPhone configurations generate a nil-only compatibility stub. Historical commits once contained demo keys. The public copy excludes that private development history entirely. Source scanning does not revoke those old credentials; their owner should still rotate them. The original private repository remains separate.

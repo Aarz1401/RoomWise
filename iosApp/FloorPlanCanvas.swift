@@ -2,6 +2,7 @@ import SwiftUI
 import FitCheckShared
 import ARKit
 import SceneKit
+import AVFoundation
 
 private let forestGreen = Color(red: 0.14, green: 0.29, blue: 0.21)
 private let sageSurface = Color(red: 0.94, green: 0.95, blue: 0.94)
@@ -34,6 +35,7 @@ struct FloorPlanCanvas: View {
                 .buttonStyle(.borderedProminent)
                 .tint(forestGreen)
                 .controlSize(.small)
+                .disabled(selectedProduct?.previewSize() == nil)
             }
 
             FloorPlanDrawingView(
@@ -58,14 +60,6 @@ struct FloorPlanCanvas: View {
                 productTitle: selectedProduct?.title ?? "True-scale chair preview",
                 dimensions: arDimensions
             )
-        }
-        .onAppear {
-            #if targetEnvironment(simulator)
-            // Presentation convenience: the Simulator cannot run camera AR, so
-            // open the honest 3D rehearsal automatically. Done returns to the
-            // preloaded friend scan beneath it.
-            showARPreview = true
-            #endif
         }
     }
 }
@@ -284,20 +278,36 @@ private struct ARPreviewScreen: View {
     @Environment(\.dismiss) private var dismiss
     let productTitle: String
     let dimensions: Dimensions
+    @State private var cameraAllowed = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+    @State private var checkingCamera = true
 
     var body: some View {
         NavigationStack {
             Group {
                 if ARWorldTrackingConfiguration.isSupported {
-                    ZStack(alignment: .bottom) {
+                    if checkingCamera {
+                        ProgressView("Checking camera access…")
+                    } else if !cameraAllowed {
+                        ContentUnavailableView {
+                            Label("Camera access needed", systemImage: "camera")
+                        } description: {
+                            Text("Allow camera access in Settings to place a chair in AR.")
+                        } actions: {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                Link("Open Settings", destination: url)
+                            }
+                        }
+                    } else {
+                        ZStack(alignment: .bottom) {
                         ARFurniturePlacementView(dimensions: dimensions)
                             .ignoresSafeArea(edges: .bottom)
-                        Text("Move the phone to find the floor, then tap once to place the chair at true scale.")
+                        Text("Simplified chair · dimensions only. Move to find the floor, then tap to place or move it.")
                             .font(.caption.weight(.medium))
                             .multilineTextAlignment(.center)
                             .padding(10)
                             .background(.ultraThinMaterial, in: Capsule())
                             .padding()
+                        }
                     }
                 } else {
                     VStack(spacing: 14) {
@@ -307,7 +317,7 @@ private struct ARPreviewScreen: View {
                         Label("AR rehearsal mode", systemImage: "iphone.gen3.radiowaves.left.and.right")
                             .font(.headline)
                             .foregroundColor(forestGreen)
-                        Text("The iPhone Simulator cannot provide camera tracking or LiDAR. This is the exact dimensionally scaled 3D chair used by real AR on a physical iPhone.")
+                        Text("Camera AR is unavailable on this device or Simulator. Explore a simplified chair with the selected dimensions in 3D.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -318,6 +328,12 @@ private struct ARPreviewScreen: View {
                 }
             }
             .navigationTitle(productTitle)
+            .task {
+                if ARWorldTrackingConfiguration.isSupported {
+                    cameraAllowed = await AVCaptureDevice.requestAccess(for: .video)
+                }
+                checkingCamera = false
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -423,7 +439,7 @@ private struct FurnitureScenePreview: UIViewRepresentable {
     func updateUIView(_ uiView: SCNView, context: Context) {}
 }
 
-private func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
+func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
     let width = CGFloat(dimensions.width)
     let depth = CGFloat(dimensions.depth)
     let height = CGFloat(dimensions.height)
@@ -465,7 +481,21 @@ private func makeChairNode(_ dimensions: Dimensions) -> SCNNode {
         root.addChildNode(box(armHeight, height * 0.18, armHeight,
                               SCNVector3(Float(CGFloat(x) * (width / 2 - armHeight / 2)), Float(seatY + height * 0.09), Float(depth * 0.22))))
     }
-    return root
+    // The schematic parts have aesthetic proportions; normalize their combined
+    // bounds to the entered assembled size, centred in X/Z and resting on Y=0.
+    // Keep the placement container unscaled so AR raycast positions stay in metres.
+    let (minimum, maximum) = root.boundingBox
+    let span = SCNVector3(maximum.x - minimum.x, maximum.y - minimum.y, maximum.z - minimum.z)
+    let scale = SCNVector3(Float(width) / span.x, Float(height) / span.y, Float(depth) / span.z)
+    root.scale = scale
+    root.position = SCNVector3(
+        -(minimum.x + maximum.x) * 0.5 * scale.x,
+        -minimum.y * scale.y,
+        -(minimum.z + maximum.z) * 0.5 * scale.z
+    )
+    let placement = SCNNode()
+    placement.addChildNode(root)
+    return placement
 }
 
 struct PlacementControlsView: View {
@@ -516,6 +546,8 @@ struct PlacementControlsView: View {
                         in: 0...360
                     )
                     .tint(forestGreen)
+                    .accessibilityLabel("Chair rotation")
+                    .accessibilityValue("\(degValue) degrees")
 
                     Button("+90°") {
                         let newDeg = ((pose.yaw * 180.0 / .pi) + 90.0).truncatingRemainder(dividingBy: 360.0)
@@ -536,6 +568,19 @@ struct PlacementControlsView: View {
                     .tint(forestGreen)
                     .controlSize(.small)
                 }
+
+                HStack(spacing: 12) {
+                    Text("Move 10 cm")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    nudgeButton("arrow.left", label: "Move chair left 10 centimetres", x: -0.1, z: 0.1)
+                    nudgeButton("arrow.up", label: "Move chair up 10 centimetres", x: -0.1, z: -0.1)
+                    nudgeButton("arrow.down", label: "Move chair down 10 centimetres", x: 0.1, z: 0.1)
+                    nudgeButton("arrow.right", label: "Move chair right 10 centimetres", x: 0.1, z: -0.1)
+                }
+                .buttonStyle(.bordered)
+                .tint(forestGreen)
 
                 // Geometry Check Banner
                 let result = GeometryKt.checkPlacement(room: room, d: dims, p: pose)
@@ -599,5 +644,16 @@ struct PlacementControlsView: View {
             return "Fits captured geometry"
         }
         return "Fit not confirmed"
+    }
+
+    private func nudgeButton(_ icon: String, label: String, x: Double, z: Double) -> some View {
+        Button {
+            let next = Pose(x: pose.x + x / sqrt(2), z: pose.z + z / sqrt(2), yaw: pose.yaw)
+            pose = next
+            onPoseChange(next)
+        } label: {
+            Image(systemName: icon).frame(minWidth: 24, minHeight: 28)
+        }
+        .accessibilityLabel(label)
     }
 }

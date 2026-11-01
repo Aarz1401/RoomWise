@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import FitCheckShared
 
 protocol HTTPTransport {
@@ -72,7 +73,8 @@ final class RetailerService {
         let searchBody: [String: Any] = [
             "query": query,
             "max_results": 10,
-            "search_depth": "advanced",
+            "search_depth": "basic",
+            "auto_parameters": false,
             "topic": "general",
             "include_answer": false,
             "include_raw_content": false,
@@ -88,6 +90,7 @@ final class RetailerService {
         searchReq.timeoutInterval = 25.0
 
         let (searchData, searchResp) = try await transport.send(request: searchReq)
+        try Task.checkCancellation()
         guard (200...299).contains(searchResp.statusCode) else {
             diag?("\(store.label): Tavily search returned HTTP \(searchResp.statusCode)")
             throw NSError(domain: "RoomWise", code: searchResp.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tavily search HTTP \(searchResp.statusCode)"])
@@ -128,7 +131,9 @@ final class RetailerService {
             }
 
             let listing = Listing(
-                id: "\(store.name)-\(abs(url.hashValue))",
+                // Swift's hashValue changes across launches and abs(Int.min) traps.
+                // A stable identifier keeps saved selections tied to the same listing.
+                id: "\(store.name)-\(SHA256.hash(data: Data(url.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())",
                 retailer: store,
                 title: String(title.prefix(300)),
                 url: url,
@@ -167,7 +172,7 @@ final class RetailerService {
             request: request,
             retrievedAt: ISO8601DateFormatter().string(from: Date())
         )
-        let evidenceIssue = "Full retailer page extraction unavailable; this card uses Tavily search-result evidence only. Verify price, dimensions, variant, and availability on the retailer page."
+        let evidenceIssue = "Full retailer page was not verified; this card uses Tavily search-result evidence only. Verify price, dimensions, variant, and availability on the retailer page."
         return liveProduct(product, additionalIssues: [evidenceIssue])
     }
 
@@ -206,6 +211,9 @@ final class RetailerService {
         guard !trimmedKey.isEmpty else {
             throw NSError(domain: "RoomWise", code: 401, userInfo: [NSLocalizedDescriptionKey: "Tavily API key required for live retailer search."])
         }
+        guard listing.retailer.accepts(url: listing.url) else {
+            throw NSError(domain: "RoomWise", code: 400, userInfo: [NSLocalizedDescriptionKey: "The listing is not a supported retailer product page."])
+        }
 
         let extractBody: [String: Any] = [
             "urls": [listing.url],
@@ -221,6 +229,7 @@ final class RetailerService {
 
         do {
             let (extData, extResp) = try await transport.send(request: extractReq)
+            try Task.checkCancellation()
             guard (200...299).contains(extResp.statusCode) else {
                 diag?("\(listing.retailer.label): Tavily extract returned HTTP \(extResp.statusCode); retaining validated search-result evidence")
                 return Self.productFromSearchEvidence(listing: listing, request: request)
@@ -228,7 +237,8 @@ final class RetailerService {
 
             guard let extJson = try JSONSerialization.jsonObject(with: extData) as? [String: Any],
                   let extResults = extJson["results"] as? [[String: Any]],
-                  let rawText = extResults.first?["raw_content"] as? String,
+                  let matchingResult = extResults.first(where: { ($0["url"] as? String) == listing.url }),
+                  let rawText = matchingResult["raw_content"] as? String,
                   !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 diag?("\(listing.retailer.label): Tavily extract returned empty content; retaining validated search-result evidence")
                 return Self.productFromSearchEvidence(listing: listing, request: request)
@@ -252,6 +262,10 @@ final class RetailerService {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // URLSession reports cancellation as URLError.cancelled rather than
+            // CancellationError. A cancelled search must never synthesize a late card.
+            try Task.checkCancellation()
+            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
             diag?("\(listing.retailer.label): Tavily extract failed (\(error.localizedDescription)); retaining validated search-result evidence")
             return Self.productFromSearchEvidence(listing: listing, request: request)
         }
