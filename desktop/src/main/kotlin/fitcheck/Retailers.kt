@@ -35,7 +35,7 @@ class TavilyProvider(private val key:String):RetailerProvider {
     override suspend fun search(store:Retailer,request:Preferences):List<Listing> {
         val query=listOfNotNull(request.colour,request.category,request.requiredFeatures.joinToString(" "),request.budget?.let {"under ${request.currency} $it"},"UAE assembled dimensions").joinToString(" ").take(500)
         val response=post("search",buildJsonObject {
-            put("query",query);put("max_results",4);put("search_depth","basic");put("topic","general")
+            put("query",query);put("max_results",4);put("search_depth","basic");put("auto_parameters",false);put("topic","general")
             put("country","united arab emirates");put("include_answer",false);put("include_raw_content",false);put("include_images",true)
             putJsonArray("include_domains") {add(store.domain)}
         })
@@ -50,9 +50,9 @@ class TavilyProvider(private val key:String):RetailerProvider {
     }
     override suspend fun extract(listing:Listing):String {
         require(listing.retailer.accepts(listing.url))
-        val response=post("extract",buildJsonObject {putJsonArray("urls") {add(listing.url)};put("extract_depth","basic");put("format","text")})
-        return response["results"]?.jsonArray?.firstOrNull()?.jsonObject?.string("raw_content")?.take(25000)
-            ?.takeIf {it.isNotBlank()} ?: error("No extracted page")
+        // Parse only the snippet already returned by basic search. Never silently
+        // spend extra credits on extraction; missing facts remain unknown in the UI.
+        return listing.snippet.take(6000).takeIf {it.isNotBlank()} ?: error("No search snippet")
     }
 }
 private fun JsonObject.string(key:String)=(get(key) as? JsonPrimitive)?.contentOrNull
@@ -64,7 +64,7 @@ suspend fun retrieveStores(provider:RetailerProvider,request:Preferences,onStore
             withTimeout(70_000) {
                 val listings=provider.search(store,request)
                 for(listing in listings) {
-                    try {products.add(extractProduct(listing,provider.extract(listing),request))}
+                    try {products.add(extractProduct(listing,provider.extract(listing),request,Instant.now().toString()))}
                     catch(e:CancellationException) {throw e}
                     catch(_:Exception) { /* Continue other candidates; do not invent product facts. */ }
                     onStore(store.label,StoreResult(products.toList(),"Retrieving…"))

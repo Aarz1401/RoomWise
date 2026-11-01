@@ -68,9 +68,10 @@ fun RoomWiseApp() {
     var request by remember { mutableStateOf(Preferences()) }
     var status by remember { mutableStateOf("Import a room scan, or explore the sample room.") }
 
-    // Initialize sample mode based on whether live credentials exist
+    // A fresh checkout always starts offline. Explicit local/Groq launches may opt into live search.
     var saved by remember {
-        mutableStateOf(config.provider == "fixture" || config.llmKey.isBlank() || config.tavilyKey.isBlank())
+        mutableStateOf(config.provider == "fixture" || config.tavilyKey.isBlank() ||
+            (config.provider == "groq" && config.llmKey.isBlank()))
     }
 
     var stores by remember { mutableStateOf(emptyMap<String, String>()) }
@@ -94,8 +95,7 @@ fun RoomWiseApp() {
     }
 
     fun reset() {
-        val points = room?.let { it.boundary.ifEmpty { it.walls.flatMap(::wallEnds) } }.orEmpty()
-        pose = if (points.isEmpty()) Pose() else Pose(points.map { it.x }.average(), points.map { it.z }.average())
+        pose = room?.let { initialPlacement(it, products.find { product -> product.id == selectedId }?.previewSize()) } ?: Pose()
     }
 
     fun importRoomFile() {
@@ -420,21 +420,27 @@ fun RoomWiseApp() {
                                 }
                             }
                             Button(
-                                enabled = room != null && !isSearching,
+                                enabled = room != null && !isSearching && prompt.isNotBlank(),
                                 onClick = {
                                     if (!saved) {
-                                        val liveProviderValid = config.provider in listOf("openai", "anthropic")
-                                        val hasKeys = liveProviderValid && config.tavilyKey.isNotBlank() && config.llmKey.isNotBlank() && config.model.isNotBlank()
+                                        val liveProviderValid = config.provider in listOf("fixture", "local", "groq")
+                                        val hasKeys = liveProviderValid && config.tavilyKey.isNotBlank() &&
+                                            (config.provider != "groq" || (config.llmKey.isNotBlank() && config.model.isNotBlank()))
                                         if (!hasKeys) {
                                             settings = true
-                                            status = if (!liveProviderValid) "Live search requires OpenAI or Anthropic provider. Select one in Connections, or use sample mode."
-                                                     else if (config.model.isBlank()) "Live search requires a model ID (e.g. gpt-4o). Configure in Connections."
-                                                     else "Live search requires a Tavily key and LLM key. Enter them in Connections, or use sample mode."
+                                            status = if (!liveProviderValid) "Select local or Groq parsing in Connections, or use sample mode."
+                                                     else if (config.tavilyKey.isBlank()) "Live retrieval needs your Tavily free-plan key. Sample mode works without keys."
+                                                     else "Groq needs your free-plan key and model ID. Choose local parsing to search without an LLM."
                                             return@Button
                                         }
                                     }
 
                                     val previousProducts = products
+                                    val previousSelectedId = selectedId
+                                    val previousPose = pose
+                                    val previousStores = stores
+                                    products = emptyList()
+                                    selectedId = null
                                     stores = emptyMap()
                                     activity.clear()
 
@@ -450,13 +456,25 @@ fun RoomWiseApp() {
                                                 onPreview = { id, p -> selectedId = id; pose = p }
                                             )
                                             request = service.run(prompt)
+                                            if (products.none { it.id == selectedId }) {
+                                                val first = products.firstOrNull { it.previewSize() != null } ?: products.firstOrNull()
+                                                selectedId = first?.id
+                                                pose = initialPlacement(room!!, first?.previewSize())
+                                            }
                                             status = "Found ${products.size} candidates across retailers."
                                         } catch (e: CancellationException) {
                                             status = "Search cancelled. Previous results preserved."
                                             products = previousProducts
+                                            selectedId = previousSelectedId
+                                            pose = previousPose
+                                            stores = previousStores
                                             throw e
                                         } catch (_: Exception) {
                                             status = "Search failed. Check Connections or try sample mode."
+                                            products = previousProducts
+                                            selectedId = previousSelectedId
+                                            pose = previousPose
+                                            stores = previousStores
                                             log("Search error")
                                         } finally {
                                             isSearching = false
@@ -588,9 +606,12 @@ fun ProductCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(p.retailer, fontSize = 11.sp, color = Forest, fontWeight = FontWeight.Bold)
-                if (p.savedDemo) {
-                    Text("Sample fixture", fontSize = 10.sp, color = TextMuted)
-                }
+                Text(when (p.provenance) {
+                    ProductProvenance.FIXTURE -> "Sample fixture"
+                    ProductProvenance.LIVE -> "Live result"
+                    ProductProvenance.SAVED_LIVE -> "Saved live result"
+                    ProductProvenance.USER_ENTERED -> "User-entered details"
+                }, fontSize = 10.sp, color = TextMuted)
             }
 
             Text(p.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)

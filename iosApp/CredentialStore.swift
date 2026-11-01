@@ -4,8 +4,10 @@ import Security
 public protocol CredentialStore {
     func loadOpenAIKey() -> String?
     func loadTavilyKey() -> String?
+    func loadGroqKey() -> String?
     func saveOpenAIKey(_ value: String) throws
     func saveTavilyKey(_ value: String) throws
+    func saveGroqKey(_ value: String) throws
     func clear() throws
 }
 
@@ -13,6 +15,7 @@ public final class KeychainCredentialStore: CredentialStore {
     private let service: String
     private let openAIAccount = "openai-api-key"
     private let tavilyAccount = "tavily-api-key"
+    private let groqAccount = "groq-api-key"
 
     public init(service: String = "dev.fitcheck.prototype.credentials") {
         self.service = service
@@ -24,6 +27,10 @@ public final class KeychainCredentialStore: CredentialStore {
 
     public func loadTavilyKey() -> String? {
         load(account: tavilyAccount)
+    }
+
+    public func loadGroqKey() -> String? {
+        load(account: groqAccount)
     }
 
     public func saveOpenAIKey(_ value: String) throws {
@@ -47,6 +54,13 @@ public final class KeychainCredentialStore: CredentialStore {
     public func clear() throws {
         try delete(account: openAIAccount)
         try delete(account: tavilyAccount)
+        try delete(account: groqAccount)
+    }
+
+    public func saveGroqKey(_ value: String) throws {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { try delete(account: groqAccount) }
+        else { try save(account: groqAccount, value: trimmed) }
     }
 
     private func load(account: String) -> String? {
@@ -119,9 +133,10 @@ public final class InMemoryCredentialStore: CredentialStore {
     private var storage: [String: String] = [:]
     public var shouldThrowOnSave: Bool = false
 
-    public init(initialOpenAIKey: String? = nil, initialTavilyKey: String? = nil) {
+    public init(initialOpenAIKey: String? = nil, initialTavilyKey: String? = nil, initialGroqKey: String? = nil) {
         if let k = initialOpenAIKey { storage["openai-api-key"] = k }
         if let k = initialTavilyKey { storage["tavily-api-key"] = k }
+        if let k = initialGroqKey { storage["groq-api-key"] = k }
     }
 
     public func loadOpenAIKey() -> String? {
@@ -130,6 +145,10 @@ public final class InMemoryCredentialStore: CredentialStore {
 
     public func loadTavilyKey() -> String? {
         storage["tavily-api-key"]
+    }
+
+    public func loadGroqKey() -> String? {
+        storage["groq-api-key"]
     }
 
     public func saveOpenAIKey(_ value: String) throws {
@@ -158,5 +177,14 @@ public final class InMemoryCredentialStore: CredentialStore {
 
     public func clear() throws {
         storage.removeAll()
+    }
+
+    public func saveGroqKey(_ value: String) throws {
+        if shouldThrowOnSave {
+            throw NSError(domain: "RoomWise.CredentialStore", code: -99, userInfo: [NSLocalizedDescriptionKey: "Simulated credential store error"])
+        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { storage.removeValue(forKey: "groq-api-key") }
+        else { storage["groq-api-key"] = trimmed }
     }
 }

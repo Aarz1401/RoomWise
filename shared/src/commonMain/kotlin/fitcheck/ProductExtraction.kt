@@ -9,12 +9,14 @@ enum class Retailer(val label: String, val domain: String) {
     TEMU("Temu", "temu.com");
 
     fun accepts(url: String): Boolean = runCatching {
-        val match = Regex("^https://([^/?#@:]+)(/[^?#]*)?", RegexOption.IGNORE_CASE).find(url) ?: return false
+        if (url.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return false
+        val match = Regex("^https://([^/?#@:]+)(/[^?#]*)?(?:\\?[^#]*)?(?:#.*)?$", RegexOption.IGNORE_CASE).matchEntire(url) ?: return false
         val host = match.groupValues[1].lowercase()
         val path = match.groupValues[2]
-        (host == domain || host.endsWith(".$domain")) && when (this) {
+        val validHost = host.split('.').all { Regex("[a-z0-9](?:[a-z0-9-]*[a-z0-9])?").matches(it) }
+        validHost && (host == domain || host.endsWith(".$domain")) && when (this) {
             AMAZON -> Regex("/(?:dp|gp/product)/[A-Z0-9]{10}(?:[/?]|$)", RegexOption.IGNORE_CASE).containsMatchIn(path + "/")
-            NOON -> path.contains("/uae-en/") && (path.contains("/p/") || path.contains("/p"))
+            NOON -> path.startsWith("/uae-en/") && Regex("/p(?:/|$)").containsMatchIn(path)
             TEMU -> Regex("(?:-g-\\d+|/goods\\.html)").containsMatchIn(path)
         }
     }.getOrDefault(false)
