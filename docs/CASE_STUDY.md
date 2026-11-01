@@ -1,8 +1,11 @@
 # RoomWise: connecting furniture evidence to room geometry
 
-**Status:** collaborative software prototype  
-**Contributors:** [Ashmit Mukherjee and Aadil Chasmawala](CONTRIBUTORS.md)  
-**Repository:** https://github.com/Ansester/RoomWise  
+**Status:** collaborative software prototype
+
+**Contributors:** [Ashmit Mukherjee and Aadil Chasmawala](CONTRIBUTORS.md)
+
+**Repository:** https://github.com/Ansester/RoomWise
+
 **Stack:** Kotlin Multiplatform, SwiftUI, RoomPlan, ARKit/SceneKit, Compose Desktop, Groq, Tavily
 
 RoomWise checks a chair's floor footprint against captured room boundaries and recognized furniture. A native iPhone interface handles room capture and camera-based placement; a desktop companion imports the same room contract. Shared Kotlin code owns geometry and product-evidence rules.

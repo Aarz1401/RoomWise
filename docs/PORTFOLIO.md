@@ -6,8 +6,10 @@ Describe the work as a **collaborative software prototype** and retain [contribu
 
 ## Recommended project header
 
-**RoomWise — furniture fit checking**  
-Collaborative software project · 2026  
+**RoomWise — furniture fit checking**
+
+Collaborative software project · 2026
+
 Kotlin Multiplatform · SwiftUI · RoomPlan · ARKit · Compose Desktop · Groq · Tavily
 
 ## CV wording
@@ -33,9 +35,12 @@ Use the alternatives to emphasize the relevant engineering work. They are not ad
 
 ## Website project card
 
-**Title:** RoomWise  
-**Subtitle:** Room-aware chair planning across iPhone and desktop  
-**Status:** Collaborative software prototype  
+**Title:** RoomWise
+
+**Subtitle:** Room-aware chair planning across iPhone and desktop
+
+**Status:** Collaborative software prototype
+
 **Code:** https://github.com/Ansester/RoomWise
 
 **Short description:**
@@ -44,8 +49,10 @@ RoomWise combines native room capture, dimension-based chair previews, and share
 
 **Suggested tags:** Kotlin Multiplatform, SwiftUI, ARKit, computational geometry, AI applications.
 
-**Image:** [iPhone sample preview](screenshots/iphone-sample-preview.png)  
-**Alt text:** RoomWise sample room with a scaled chair, rotation and movement controls, and furniture search.  
+**Image:** [iPhone sample preview](screenshots/iphone-sample-preview.png)
+
+**Alt text:** RoomWise sample room with a scaled chair, rotation and movement controls, and furniture search.
+
 **Caption:** Hosted iPhone render with synthetic sample room and chair data.
 
 ## Website case-study introduction
